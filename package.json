@@ -6,7 +6,11 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test:math": "node scripts/verify-math.mjs",
-    "data": "node scripts/fetch-float.mjs",
-    "test": "node scripts/verify-math.mjs"
+    "data": "node scripts/refresh.mjs",
+    "test": "node scripts/verify-math.mjs && node scripts/verify-data.mjs",
+    "mac": "./mac/build.sh"
+  },
+  "engines": {
+    "node": ">=21.2"
   }
 }

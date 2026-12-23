@@ -3,10 +3,11 @@ import { esc, pct, big, draw } from './viz.js';
 import { cloneCases, runCases, fieldBars, setChance, solve, CASES, CASE_NAMES } from './cases.js';
 import { fileBase } from './pdf-export.js';
 import { exportXlsx } from './xlsx.js';
+import { findCompany, findPrice, companyList, rate } from './lookup.js';
 
 export const DEFAULT_MAKE_INPUTS = {
   companyName: 'Sample Corp', startYear: 2025, rev: 17738.0, g: 0.08, ebitda: 0.25, da: 0.04, capex: 0.05, nwc: 0.01, tax: 0.21,
-  rf: 0.0498, erp: 0.045, beta: 1.05, kd: 0.058, dw: 0.15, g_tv: 0.025, mult: 12.0, debt: 4500.0, pref: 0.0, cash: 2200.0, shares: 500.0, price: 68.0, useExit: false, cases: null,
+  rf: 0.0498, erp: 0.045, beta: 1.05, kd: 0.058, dw: 0.15, g_tv: 0.025, mult: 12.0, debt: 4500.0, pref: 0.0, cash: 2200.0, shares: 500.0, price: 68.0, useExit: false, cases: null, from: null,
 };
 
 const num = (v, d = 1) => !isFinite(v) ? 'N/A' : v < 0 ? `(${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })})` : v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -22,10 +23,10 @@ const yr = k => r => r.rows.map(x => x[k]);
 
 export const SHEETS = [
   { id: 'sales', name: 'Sales', rows: [
-    { k: 'pick', kind: 'pick', label: 'Start from a real company', hint: 'Fills every sheet from its latest yearly report.' },
+    { k: 'pick', kind: 'pick', label: 'Start from a real company', hint: 'Name or ticker. Fills every sheet from its latest SEC reports.' },
     { k: 'companyName', kind: 'in', label: 'Company', f: 's', hint: 'The name that goes on your PDF.' },
     I('startYear', 'First year to guess', 'y', 1990, 2100, 1, 'The first of your five years.'),
-    I('rev', 'Sales last year ($M)', 'm', 0, 5e6, 100, 'In millions of dollars. Type 500 for $500 million.'),
+    I('rev', 'Sales last year ($M)', 'm', 0, 5e6, 100, 'The last twelve months, in millions. Type 500 for $500 million.'),
     I('g', 'Growth each year', 'p', -0.5, 1, 0.005, 'Type 8 for 8%.'),
     R('R', 'Sales', yr('R'), 'Last year’s sales, grown by the growth rate, again and again.', ['rev', 'g'], { strong: 1 }),
   ],
@@ -132,7 +133,7 @@ export function renderMake(view, ctx) {
       <section class="book" aria-label="Spreadsheet"><div class="fx"><output id="ref"></output><p id="fx"></p><input type="range" id="nudge" aria-label="Change this number" hidden></div><div class="gridwrap" id="grid"></div>
         <div class="sheets" role="tablist" aria-label="Sheets">${SHEETS.map((s, i) => `<button type="button" role="tab" id="sheet-${i}" data-s="${i}">${s.name}</button>`).join('')}</div></section>
       <figure class="pic" data-guide-side><div id="pic"></div><figcaption id="cap"></figcaption></figure>
-    </div></div>`;
+    </div><p class="src from" id="from" hidden></p></div>`;
   const $ = id => view.querySelector('#' + id), grid = $('grid'), fx = $('fx'), nudge = $('nudge');
   const calc = () => { const i = getMake(); return [i, solve(i, E), E.templateSensitivity(i)]; };
   // one cell, one number: which one it reads, and what changes when it is typed over
@@ -155,7 +156,7 @@ export function renderMake(view, ctx) {
       <thead><tr><th></th>${[...L].slice(0, cols).map(c => `<th scope="col">${c}</th>`).join('')}</tr></thead>
       <tbody>${hasYears ? '<tr class="yr"><th scope="row">1</th><td></td><td></td>' + '<td data-y></td>'.repeat(5) + '</tr>' : ''}${s.rows.map((r, n) => {
         const no = n + (hasYears ? 2 : 1), cell = (c, cls, inner = '') => `<td role="gridcell" tabindex="-1" data-k="${r.k}" data-c="${c}" data-ref="${L[c + 1]}${no}" class="${cls}">${inner}</td>`;
-        const b = r.kind === 'in' ? cell(0, 'in' + (r.f === 's' ? ' txt' : '')) : r.kind === 'pick' ? cell(0, 'in pk', `<select aria-label="Start from a real company"><option value="">Choose</option>${Object.values(S.C).sort((a, z) => a.name.localeCompare(z.name)).map(c => `<option value="${c.t}">${esc(c.name)}</option>`).join('')}</select>`) : r.kind === 'toggle' ? cell(0, 'in pk', '<select aria-label="Which one to use"><option value="0">Growth</option><option value="1">Selling price</option></select>') : r.kind === 'calc' ? cell(0, 'out') : '<td></td>';
+        const b = r.kind === 'in' ? cell(0, 'in' + (r.f === 's' ? ' txt' : '')) : r.kind === 'pick' ? cell(0, 'in pk', `<input id="co" list="cos" aria-label="Start from a real company" placeholder="AAPL" autocomplete="off" spellcheck="false" maxlength="60"><datalist id="cos">${choices().map(c => `<option value="${esc(c.name)} (${esc(c.t)})"></option>`).join('')}</datalist>`) : r.kind === 'toggle' ? cell(0, 'in pk', '<select aria-label="Which one to use"><option value="0">Growth</option><option value="1">Selling price</option></select>') : r.kind === 'calc' ? cell(0, 'out') : '<td></td>';
         const rest = hasYears ? (r.kind === 'row' ? [1, 2, 3, 4, 5].map(c => cell(c, 'out')).join('') : `<td class="hint" colspan="5">${esc(r.hint || '')}</td>`) : `<td class="hint">${esc(r.hint || r.words || '')}</td>`;
         return `<tr data-row="${r.k}" class="${r.strong ? 'strong' : ''}"><th scope="row">${no}</th><td class="lb">${esc(r.label)}</td>${b}${rest}</tr>`;
       }).join('')}</tbody></table>`;
@@ -176,7 +177,7 @@ export function renderMake(view, ctx) {
   function refresh() {
     const [i, r, sens] = calc(), s = sh();
     if (!editing && grid.dataset.shape !== shape(i)) { build(); if (!i.cases) refresh(); return; }
-    $('reads').textContent = s.head(i, r, col, sens, E);
+    $('reads').textContent = s.head(i, r, col, sens, E); origin(i.from);
     grid.querySelectorAll('[data-y]').forEach((c, n) => { c.textContent = r.rows[n].year; });
     if (three()) grid.querySelectorAll('[data-still]').forEach(t => { const k = t.dataset.still; t.textContent = k === 'ps' ? usd(r.ps) : FMT[rowOf('c_' + k).f](i[k]); });
     const k3 = three() && runCases(i, E);
@@ -211,7 +212,7 @@ export function renderMake(view, ctx) {
     grid.querySelectorAll('td[tabindex]').forEach(x => { x.tabIndex = x === td ? 0 : -1; });
     const w = rowOf(td.dataset.k), c = Number(td.dataset.c); if (w.kind === 'row' && c - 1 !== col) { col = c - 1; }
     (w.from || []).forEach(k => grid.querySelectorAll(`td[data-k="${k}"]`).forEach(x => { if (w.kind === 'target' || x.dataset.c === td.dataset.c || (!three() && x.dataset.c === '0')) x.classList.add('src'); }));
-    if (focus) (td.querySelector('select') || td).focus({ preventScroll: false }); refresh();
+    if (focus) (td.querySelector('select,#co') || td).focus({ preventScroll: false }); refresh();
   }
   function edit(start) {
     const w = rowOf(sel.dataset.k); if (!['in', 'case', 'chance'].includes(w.kind) || editing) return; editing = true; const before = getMake(), c = Number(sel.dataset.c), now = valOf(w, c, before);
@@ -239,9 +240,9 @@ export function renderMake(view, ctx) {
 
   grid.addEventListener('pointerdown', e => { const td = e.target.closest('td[data-k]'); if (!td || e.target.closest('input,select')) return; e.preventDefault(); const again = td === sel; select(td); if (again || e.pointerType === 'touch') edit(); });
   grid.addEventListener('focusin', e => { const td = e.target.closest('td[data-k]'); if (td && td !== sel) select(td, false); });
-  grid.addEventListener('change', e => { if (e.target.tagName !== 'SELECT') return; const k = e.target.closest('td').dataset.k; if (k === 'useExit') commit({ useExit: e.target.value === '1' }); else if (e.target.value) { load(e.target.value); e.target.value = ''; } });
+  grid.addEventListener('change', e => { if (e.target.id === 'co') { pick(e.target); return; } if (e.target.tagName === 'SELECT') commit({ useExit: e.target.value === '1' }); });
   grid.addEventListener('keydown', e => {
-    if (e.target.tagName === 'SELECT') { return; }
+    if (e.target.id === 'co') { if (e.key === 'Enter') { e.preventDefault(); pick(e.target); } else if (e.key === 'Escape') e.stopPropagation(); return; } if (e.target.tagName === 'SELECT') { return; }
     if (editing) { if (e.key === 'Enter') { e.preventDefault(); finish(true); nextInput(e.shiftKey ? -1 : 1) || sel.focus(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); sel.focus(); } else if (e.key === 'Tab') { finish(true); if (nextInput(e.shiftKey ? -1 : 1)) e.preventDefault(); } return; }
     const A = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
     if (A) { e.preventDefault(); move(...A); } else if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); edit(); } else if ((e.key === 'Backspace' || e.key === 'Delete') && sel.classList.contains('in')) { e.preventDefault(); edit(''); } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1 && /[\w$.(=\-]/.test(e.key) && sel.classList.contains('in')) { e.preventDefault(); edit(e.key); }
@@ -254,10 +255,33 @@ export function renderMake(view, ctx) {
   const tabs = view.querySelector('.sheets'); tabs.onclick = e => { const b = e.target.closest('[data-s]'); if (b) open(Number(b.dataset.s)); };
   tabs.onkeydown = e => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d && SHEETS[sheet + d]) { open(sheet + d); $('sheet-' + sheet).focus(); } };
 
-  function load(t) {
-    const c = { ...S.C[t], price: S.C[t].float.v / S.C[t].shares }, d = E.defaults(c), l = c.h.at(-1), q = (v, n) => Math.round(v * 10 ** n) / 10 ** n;
-    commit({ companyName: `${c.name} (${c.t})`, startYear: Number(l.fy) + 1 || 2025, rev: q(l.rev, 1), g: q(E.clamp(d.g1, -0.15, 0.45), 3), ebitda: q(E.clamp((l.ebit + (l.da || 0)) / Math.max(1, l.rev), 0, 0.85), 3), da: q(E.clamp((l.da || 0) / Math.max(1, l.rev), 0, 0.25), 3), capex: q(E.clamp((l.capex || 0) / Math.max(1, l.rev), 0, 0.35), 3), nwc: 0.01, tax: q(E.clamp(c.tax, 0, 0.45), 3), rf: d.detail.rf, erp: d.detail.erp, beta: q(d.detail.beta, 2), kd: q(d.detail.kd, 3), dw: q(d.detail.wd, 3), g_tv: q(d.gT, 3), mult: q(d.exitMult, 1), debt: q(c.debt, 1), pref: 0, cash: q(c.cash, 1), shares: q(c.shares, 1), price: 0, cases: null });
-    guide.say(`${c.name} is loaded, from its ${l.fy} yearly report. I don’t have live prices, so type today’s price on the Worth sheet.`, { at: 'right', mood: 'happy', actions: [{ label: 'Next', fn: () => { walk = 1; tour(); } }] });
+  // ---------- starting from a real company ----------
+  function choices() { const all = companyList(), has = new Set(all.map(c => c.t)); return [...all, ...Object.values(S.C).filter(c => !has.has(c.t))].map(c => ({ t: c.t, name: S.C[c.t]?.name || c.name })).sort((a, z) => a.name.localeCompare(z.name)); }
+  let looking = 0;
+  function pick(box) {
+    const raw = box.value.trim(); if (!raw) return; const low = raw.toLowerCase(), all = choices(), tag = /\(([A-Z0-9.\-]{1,10})\)$/.exec(raw)?.[1];
+    const near = all.filter(c => c.name.toLowerCase().startsWith(low)), hit = all.find(c => c.t === tag || c.t === raw.toUpperCase() || c.name.toLowerCase() === low) || (near.length === 1 ? near[0] : null);
+    if (!hit && near.length > 1) return guide.say(`${near.length} companies start with “${raw}”. Pick one from the list.`, { at: 'left' });
+    if (!hit && !/^[A-Za-z][A-Za-z0-9.\-]{0,9}$/.test(raw)) return toast(`I couldn’t find “${raw}”. Try its ticker, or type the numbers yourself.`);
+    box.value = ''; load(hit ? hit.t : raw.toUpperCase());
+  }
+  // With no data folder (the page opened as a file), the yearly figures inside the bundle still work.
+  const yearly = t => { const c = S.C[t], l = c?.h.at(-1); return c && { ...c, asof: l.end, form: c.src.form, filed: c.src.filed, url: l.url || c.src.url, notes: [], ltm: { rev: l.rev, ebit: l.ebit, da: l.da || 0, capex: l.capex || 0 }, how: 'saved' }; };
+  async function load(t) {
+    const n = ++looking; guide.say(`Looking up ${S.C[t]?.name || t}.`, { at: 'left', mood: 'think' });
+    let c, price; try { c = await findCompany(t).catch(e => { const y = yearly(t); if (y) return y; throw e; }); price = await findPrice(t); } catch (e) { if (n === looking && grid.isConnected) { guide.hush?.(); toast(e.message === 'missing' || e instanceof TypeError ? 'That lookup didn’t work. Try again, or type the numbers yourself.' : e.message); } return; }
+    if (n !== looking || !grid.isConnected) return; if (editing) finish(true);
+    // The market value on the 10-K cover stands in for a price only when setting the starting debt share and multiple.
+    const mk = rate(E), own = S.C[t], d = E.defaults({ ...c, bu: own?.bu ?? 1, tax: c.tax ?? 0.21, price: price ? price.price : c.float.v / c.shares }, mk.rf), l = c.ltm, q = (v, n) => Math.round(v * 10 ** n) / 10 ** n, part = (v, hi) => q(E.clamp(v / l.rev, 0, hi), 3), name = own?.name || c.name;
+    commit({ companyName: `${name} (${c.t})`.slice(0, 60), startYear: Number(c.asof.slice(0, 4)) + 1, rev: q(l.rev, 1), g: q(E.clamp(d.g1, -0.15, 0.45), 3), ebitda: part(l.ebit + l.da, 0.85), da: part(l.da, 0.25), capex: part(l.capex, 0.35), nwc: 0.01, tax: q(E.clamp(c.tax ?? 0.21, 0, 0.45), 3), rf: mk.rf, erp: d.detail.erp, beta: q(d.detail.beta, 2), kd: q(d.detail.kd, 3), dw: q(d.detail.wd, 3), g_tv: q(d.gT, 3), mult: q(d.exitMult, 1), debt: q(c.debt, 1), pref: 0, cash: q(c.cash, 1), shares: q(c.shares, 1), price: price ? q(price.price, 2) : 0, cases: null,
+      from: { name, asof: c.asof, form: c.form, filed: c.filed, url: c.url, live: c.how === 'live', why: String(c.why || '').slice(0, 160), rf: mk.rf, on: mk.on, price: price ? price.date : '', float: price ? '' : c.float.filed, beta: !own, notes: (c.notes || []).slice(0, 2) } });
+    const say = `${name} is loaded: twelve months to ${c.asof}.`;
+    guide.say(price ? `${say} The price is from ${price.date}. Change anything you disagree with.` : `${say} I don’t have share prices, so type today’s on the Worth sheet.`, { at: 'right', mood: 'happy', actions: [{ label: 'Next', fn: () => { walk = 1; tour(); } }] });
+  }
+  // Under the sheet: where these numbers came from, and which ones are only starting guesses.
+  function origin(f) {
+    const p = $('from'); p.hidden = !f; if (!f) return; const link = document.createElement('a'); link.textContent = `SEC ${f.form}`; if (/^https:\/\/www\.sec\.gov\//.test(f.url)) link.href = f.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    p.replaceChildren(`${f.name}: twelve months to ${f.asof}, from its `, link, ` filed ${f.filed}${f.live ? ', looked up just now' : f.why ? ` (saved copy, because the live lookup failed: ${f.why.replace(/\.$/, '')})` : ''}. 10-year Treasury rate: ${(f.rf * 100).toFixed(2)}% on ${f.on}. ${f.price ? `Share price: ${f.price}.` : 'Share price: yours to type.'} Starting guesses to check: growth (from its past), working capital, ${f.beta ? 'beta (1.0 before debt), ' : 'beta, '}and the debt share and selling price${f.float ? `, which use the market value in its yearly report filed ${f.float}` : ''}.${f.notes.length ? ` Also check: ${f.notes.join(' ')}` : ''}`);
   }
   function exportNow(kind) {
     const [i, r, s] = calc(), k = runCases(i, E), more = k && { cases: k.list, target: k.target, up: k.up, bars: fieldBars(i, E) };

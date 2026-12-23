@@ -1,4 +1,5 @@
 // DCFella: three folders on a desk. Learn, Make and Master.
+import { startLookup } from './lookup.js';
 import * as E from './engine.js';
 import { exportTemplatePdf } from './pdf-export.js';
 import { COLORS, hasWebGL, markSvg } from './kit.js';
@@ -78,6 +79,7 @@ const started = performance.now();
 let booted = false;
 async function bootWith(C, BR) {
   if (booted) return; booted = true; S.C = C; S.BR = BR;
+  await startLookup();
   await Promise.race([Promise.all(['500 40px "Libre Caslon Condensed"', 'italic 400 40px "Libre Caslon Condensed"', '400 18px "Schibsted Grotesk"'].map(f => document.fonts.load(f))).catch(() => {}), new Promise(r => setTimeout(r, 2500))]);
   if (hasWebGL()) { try { scene = createScene(canvas, { learnColor: speedColor(), onOpen: openFolder, onHover: i => ctx.hover?.(i) }); } catch (err) { console.warn('3D folders are off:', err.message); scene = null; } }
   const wait = reduced() ? 0 : Math.max(0, 1900 - (performance.now() - started));

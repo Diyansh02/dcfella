@@ -12,7 +12,7 @@ const strip = src => src
   .replace(/^\s*export\s*\{[^}]*\}\s*;?\s*$/gm, '');
 
 const wrap = (file, as) => { const src = read(file), out = [...new Set(names(src))].join(', '); return `const ${as || `{ ${out} }`} = (() => {\n${strip(src)}\nreturn { ${out} };\n})();\n`; };
-const modules = ['pdf-export.js', 'cases.js', 'xlsx.js', 'kit.js', 'viz.js', 'scene.js', 'facts.js', 'guide.js', 'course.js', 'learn.js', 'make.js', 'topics.js', 'master.js', 'daily.js'];
+const modules = ['pdf-export.js', 'cases.js', 'xlsx.js', 'kit.js', 'viz.js', 'scene.js', 'facts.js', 'guide.js', 'course.js', 'learn.js', 'native.js', 'sec/edgar.js', 'sec/statements.js', 'sec/company.js', 'lookup.js', 'make.js', 'topics.js', 'master.js', 'daily.js'];
 const boot = /Promise\.all\(\[\s*fetch\('data\/companies\.json'\)[\s\S]*$/;
 const app = strip(read('app.js'));
 if (!boot.test(app)) throw new Error('app.js: the data loading block was not found');
