@@ -2223,7 +2223,7 @@ function renderMake(view, ctx) {
   const calc = () => { const i = getMake(); return [i, solve(i, E), E.templateSensitivity(i)]; };
   // one cell, one number: which one it reads, and what changes when it is typed over
   const valOf = (w, c, i) => w.kind === 'case' ? (c === 1 ? i : i.cases[CASES[c]])[w.key] : w.kind === 'chance' ? i.cases.p[c] : i[w.k];
-  const patchOf = (w, c, v, i) => w.kind === 'case' ? (c === 1 ? { [w.key]: v } : { cases: { ...i.cases, [CASES[c]]: { ...i.cases[CASES[c]], [w.key]: v } } }) : w.kind === 'chance' ? { cases: { ...i.cases, p: setChance(i.cases.p, c, v) } } : { [w.k]: v };
+  const patchOf = (w, c, v, i) => w.kind === 'case' ? (c === 1 ? { [w.key]: v } : { cases: { ...i.cases, [CASES[c]]: { ...i.cases[CASES[c]], [w.key]: v } } }) : w.kind === 'chance' ? { cases: { ...i.cases, p: setChance(i.cases.p, c, v) } } : { [w.k]: v, ...(w.k === 'companyName' && v !== i.companyName ? { from: null } : {}) }; // a new name means these are no longer that company's filed numbers
   const shape = i => three() ? `${!!i.cases}${i.useExit}` : '';
 
   function commit(patch, remember = true) { if (remember) { undo.push(getMake()); if (undo.length > 60) undo.shift(); } saveMake({ ...getMake(), ...patch }); refresh(); }
@@ -2354,7 +2354,7 @@ function renderMake(view, ctx) {
   const yearly = t => { const c = S.C[t], l = c?.h.at(-1); return c && { ...c, asof: l.end, form: c.src.form, filed: c.src.filed, url: l.url || c.src.url, notes: [], ltm: { rev: l.rev, ebit: l.ebit, da: l.da || 0, capex: l.capex || 0 }, how: 'saved' }; };
   async function load(t) {
     const n = ++looking; guide.say(`Looking up ${S.C[t]?.name || t}.`, { at: 'left', mood: 'think' });
-    let c, price; try { c = await findCompany(t).catch(e => { const y = yearly(t); if (y) return y; throw e; }); price = await findPrice(t); } catch (e) { if (n === looking && grid.isConnected) { guide.hush?.(); toast(e.message === 'missing' || e instanceof TypeError ? 'That lookup didn’t work. Try again, or type the numbers yourself.' : e.message); } return; }
+    let c, price; try { c = await findCompany(t).catch(e => { const y = yearly(t); if (y) return y; throw e; }); price = await findPrice(t); } catch (e) { if (n === looking && grid.isConnected) { guide.say('That one didn’t work. Try another company, or type the numbers yourself.', { at: 'left', mood: 'oops' }); toast(e.message === 'missing' || e instanceof TypeError ? 'That lookup didn’t work. Try again, or type the numbers yourself.' : e.message); } return; }
     if (n !== looking || !grid.isConnected) return; if (editing) finish(true);
     // The market value on the 10-K cover stands in for a price only when setting the starting debt share and multiple.
     const mk = rate(E), own = S.C[t], d = E.defaults({ ...c, bu: own?.bu ?? 1, tax: c.tax ?? 0.21, price: price ? price.price : c.float.v / c.shares }, mk.rf), l = c.ltm, q = (v, n) => Math.round(v * 10 ** n) / 10 ** n, part = (v, hi) => q(E.clamp(v / l.rev, 0, hi), 3), name = own?.name || c.name;
@@ -2366,7 +2366,7 @@ function renderMake(view, ctx) {
   // Under the sheet: where these numbers came from, and which ones are only starting guesses.
   function origin(f) {
     const p = $('from'); p.hidden = !f; if (!f) return; const link = document.createElement('a'); link.textContent = `SEC ${f.form}`; if (/^https:\/\/www\.sec\.gov\//.test(f.url)) link.href = f.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
-    p.replaceChildren(`${f.name}: twelve months to ${f.asof}, from its `, link, ` filed ${f.filed}${f.live ? ', looked up just now' : f.why ? ` (saved copy, because the live lookup failed: ${f.why.replace(/\.$/, '')})` : ''}. 10-year Treasury rate: ${(f.rf * 100).toFixed(2)}% on ${f.on}. ${f.price ? `Share price: ${f.price}.` : 'Share price: yours to type.'} Starting guesses to check: growth (from its past), working capital, ${f.beta ? 'beta (1.0 before debt), ' : 'beta, '}and the debt share and selling price${f.float ? `, which use the market value in its yearly report filed ${f.float}` : ''}.${f.notes.length ? ` Also check: ${f.notes.join(' ')}` : ''}`);
+    p.replaceChildren(`${f.name}: twelve months to ${f.asof}, from its `, link, ` filed ${f.filed}${f.live ? ', looked up just now' : f.why ? ` (saved copy, because the live lookup failed: ${f.why.replace(/\.$/, '')})` : ''}. 10-year Treasury rate: ${(f.rf * 100).toFixed(2)}% on ${f.on}. ${f.price ? `Share price: ${f.price}.` : 'Share price: yours to type.'} Anything you change is yours, not the SEC’s. Starting guesses to check: growth (from its past), working capital, ${f.beta ? 'beta (1.0 before debt), ' : 'beta, '}and the debt share and selling price${f.float ? `, which use the market value in its yearly report filed ${f.float}` : ''}.${f.notes.length ? ` Also check: ${f.notes.join(' ')}` : ''}`);
   }
   function exportNow(kind) {
     const [i, r, s] = calc(), k = runCases(i, E), more = k && { cases: k.list, target: k.target, up: k.up, bars: fieldBars(i, E) };
