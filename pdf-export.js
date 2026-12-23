@@ -107,7 +107,7 @@ export function exportTemplatePdf(inputs, result, sens, more = null) {
   doc.setFontSize(8.5);
   doc.setTextColor(70, 80, 95);
   doc.text('Discounted Cash Flow Analysis  |  ($ in millions)', M, y + 8);
-  const stamp = `Generated ${new Date().toLocaleDateString('en-CA')}  ·  DCFella`;
+  const stamp = `Generated ${new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}  ·  DCFella`;
   doc.text(stamp, M + CW, y + 8, { align: 'right' });
   y += 14;
 
