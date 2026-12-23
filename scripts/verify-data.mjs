@@ -28,5 +28,14 @@ for (const { t } of ix.list) {
   const a = E.atPrice({ price: 100, shares: 10, debt: 250, cash: 50, ebitda: 100, bu: 1, tax: 0.2 }); if (Math.abs(a.beta - 1.2) > 1e-9 || Math.abs(a.wd - 0.2) > 1e-9 || a.exitMult !== 10.2) say('price', `starting guesses are off: ${JSON.stringify(a)}`);
   if (session(new Date('2026-12-25T18:00:00Z')) !== '2026-12-24') say('calendar', 'Christmas is not a trading day');
 }
-console.log(`Company data: ${bad.length ? 'FAIL' : 'PASS'} (${ix.list.length} companies, collected ${ix.made}, 10-year rate ${(ix.market.rf * 100).toFixed(2)}% on ${ix.market.on}; ${matched} of ${checked} company-years agree with the original set)`);
+// companies from outside the US, turned into dollars
+const W = read('world.json'), { setRates, inDollars, readMoney } = await import('../world.js'); setRates(W.fx); if (fs.readdirSync(path.join(dir, 'w')).length !== W.list.length || W.list.length < 150) say('world', 'files and list differ, or too few');
+if (!(W.fx.usd.EUR > 0.7 && W.fx.usd.EUR < 1.7) || W.risk?.Germany !== 0 || !(W.risk.Brazil > 0.005)) say('world', 'rates or country risk out of shape');
+for (const { t, w, cik } of W.list) {
+  const raw = fs.readFileSync(path.join(dir, 'w', `${t}.json`), 'utf8'), own = JSON.parse(raw); if (/[<>]|javascript:/i.test(raw) || /"price"/.test(raw)) say(t, 'markup or a price in the data'); if (!w || ix.list.some(c => c.t === t || c.cik === cik)) say(t, 'no country, or listed twice'); if (!/^https:\/\/(www\.sec\.gov\/Archives|filings\.xbrl\.org)\//.test(own.url)) say(t, 'link not to an official report');
+  if (!usable(own)) { say(t, 'missing a line'); continue; } const c = inDollars(own), y = c.h.at(-1), whole = 12 * Math.max(1, c.ltm.ebit + c.ltm.da); if (Math.abs(c.ltm.ebit / c.ltm.rev - own.ltm.ebit / own.ltm.rev) > 1e-9) say(t, 'margin changed with the currency'); if (y.end === c.asof && !near(c.ltm.rev, y.rev)) say(t, 'same dates, two sales figures');
+  const d = E.defaults({ ...c, bu: 1, tax: c.tax ?? 0.21, price: whole / c.shares }, ix.market.rf); if (![d.g1, d.gT, d.exitMult, d.detail.beta, d.detail.kd, d.detail.wd].every(Number.isFinite)) say(t, 'the model cannot start from it');
+}
+if (Math.abs(readMoney('€10').rate - W.fx.usd.EUR) > 1e-9 || readMoney('€1+£1') !== null) say('typing', 'currencies');
+console.log(`Company data: ${bad.length ? 'FAIL' : 'PASS'} (${ix.list.length} US companies and ${W.list.length} from elsewhere, collected ${ix.made}, 10-year rate ${(ix.market.rf * 100).toFixed(2)}% on ${ix.market.on}; ${matched} of ${checked} company-years agree with the original set)`);
 if (bad.length) { console.log(bad.slice(0, 40).join('\n')); process.exit(1); }

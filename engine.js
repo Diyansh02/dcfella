@@ -352,8 +352,9 @@ export function dcfCsv(c, a, res){
 export function sourceLines(i){
   const f = i.from, w = i.priceAt, out = [];
   if (i.price > 0) out.push(w ? `Share price: ${w.day}, ${w.by === 'you' ? `typed in${w.site ? ` from ${w.site}` : ''}` : 'from Finnhub, for personal use only'}.` : 'Share price: typed in, with no date.');
-  if (f) out.push(`Company figures: twelve months to ${f.asof}, from SEC ${f.form} filed ${f.filed}. Any of them may have been changed by hand since.`);
-  if (f?.on) out.push(`Starting rates: US Treasury 10-year, ${f.on}${f.erpOn ? `. NYU Stern equity risk premium, ${f.erpOn}, and industry averages, ${f.fieldOn}` : ''}. Growth is a guess.`);
+  if (f) out.push(`Company figures: twelve months to ${f.asof}, from its ${f.form === 'yearly report' ? '' : 'SEC '}${f.form} filed ${f.filed}. Any of them may have been changed by hand since.`);
+  if (f?.fx) out.push(`It reports in ${f.cur}. Dollars use one rate for everything: ${f.fx}.`);
+  if (f?.on) out.push(`Starting rates: US Treasury 10-year, ${f.on}${f.erpOn ? `. NYU Stern equity risk premium, ${f.erpOn}, ${f.land?.v ? `including ${(f.land.v * 100).toFixed(2)}% for the risk of ${f.land.name}, ` : ''}and industry averages, ${f.fieldOn}` : ''}. Growth is a guess.`);
   return out;
 }
 

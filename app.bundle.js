@@ -352,8 +352,9 @@ function dcfCsv(c, a, res){
 function sourceLines(i){
   const f = i.from, w = i.priceAt, out = [];
   if (i.price > 0) out.push(w ? `Share price: ${w.day}, ${w.by === 'you' ? `typed in${w.site ? ` from ${w.site}` : ''}` : 'from Finnhub, for personal use only'}.` : 'Share price: typed in, with no date.');
-  if (f) out.push(`Company figures: twelve months to ${f.asof}, from SEC ${f.form} filed ${f.filed}. Any of them may have been changed by hand since.`);
-  if (f?.on) out.push(`Starting rates: US Treasury 10-year, ${f.on}${f.erpOn ? `. NYU Stern equity risk premium, ${f.erpOn}, and industry averages, ${f.fieldOn}` : ''}. Growth is a guess.`);
+  if (f) out.push(`Company figures: twelve months to ${f.asof}, from its ${f.form === 'yearly report' ? '' : 'SEC '}${f.form} filed ${f.filed}. Any of them may have been changed by hand since.`);
+  if (f?.fx) out.push(`It reports in ${f.cur}. Dollars use one rate for everything: ${f.fx}.`);
+  if (f?.on) out.push(`Starting rates: US Treasury 10-year, ${f.on}${f.erpOn ? `. NYU Stern equity risk premium, ${f.erpOn}, ${f.land?.v ? `including ${(f.land.v * 100).toFixed(2)}% for the risk of ${f.land.name}, ` : ''}and industry averages, ${f.fieldOn}` : ''}. Growth is a guess.`);
   return out;
 }
 
@@ -1310,6 +1311,28 @@ function createScene(canvas, { learnColor, onOpen, onHover }) {
 return { createScene };
 })();
 
+const { quoteLine } = (() => {
+// One quote at the bottom of the folders page. Each visit shows the next one, and it stays put while the page is open.
+const QUOTES = [
+  ["\"A stock is worth the present value of all the dividends ever to be paid upon it, no more, no less.\"", "— John Burr Williams, The Theory of Investment Value (1938)"],
+  ["\"Intrinsic value can be defined simply: It is the discounted value of the cash that can be taken out of a business during its remaining life.\"", "— Warren Buffett, An Owner's Manual (1996)"],
+  ["\"When you think about value from that perspective, all that really matters is the long-term discounted free cash flow. It's just a function of how much cash you should expect the company to be able to pay out to its shareholders over its life, discounted back to the present.\"", "— Richard Lawson, Wizards of Wall Street"],
+  ["\"At the end of the day, the intrinsic value, determined by the present value of future cash flows, attracts the price like a magnetic force.\"", "— Michael Mauboussin & Dan Callahan, Everything Is a DCF Model (2021)"],
+  ["\"Asset prices should equal expected discounted cashflows.\"", "— John Cochrane, \"Discount Rates,\" AFA Presidential Address (2011)"],
+  ["\"The central question for positive financial economics is valuation – what is the value today of a set of future prospective cash flows?\"", "— William Sharpe, lecture at Trinity University (1992)"],
+  ["\"We can't compensate what we can't predict with a higher discount rate.\"", "— Peter Bevelin, The Bevelin Letters"],
+];
+let turn;
+try { const n = Number(localStorage.getItem('dcfella.v3.quote')) || 0; turn = Math.abs(Math.trunc(n)) % QUOTES.length; localStorage.setItem('dcfella.v3.quote', String((turn + 1) % QUOTES.length)); }
+catch { turn = Math.floor(Math.random() * QUOTES.length); }
+function quoteLine() {
+  const box = document.createElement('figure'), said = document.createElement('blockquote'), from = document.createElement('figcaption');
+  box.className = 'quote'; [said.textContent, from.textContent] = QUOTES[turn]; box.append(said, from); return box;
+}
+
+return { quoteLine };
+})();
+
 const { nextFact } = (() => {
 // Short, true things the buddy likes to share. The company ones are worked out from the filings in data/companies.json.
 const FACTS = [
@@ -1910,15 +1933,50 @@ const prices = {
 return { nyDay, nyTime, holidays, session, isFresh, prices };
 })();
 
+const { setRates, rateLine, canConvert, homeOf, readMoney, inDollars } = (() => {
+// Money from other countries. Companies outside the US report in their own currency, and people read prices in it, so this turns both into US dollars at one dated rate.
+// The rates are collected with the company figures (scripts/foreign.mjs). Same file in DCFella and CCAlly.
+let fx = null;
+const setRates = r => { fx = r?.usd ? r : null; };
+const rateLine = cur => fx?.usd[cur] ? `1 ${cur} = $${Number(fx.usd[cur].toPrecision(4))}, the ${fx.also?.[cur] ? 'Federal Reserve' : 'European Central Bank'}’s rate for ${fx.also?.[cur] || fx.on}` : '';
+const canConvert = cur => cur === 'USD' || !!fx?.usd[cur];
+
+// Tickers with an ending belong to a stock exchange outside the US, such as AIR.PA for Airbus in Paris.
+const HOMES = { PA: ['Paris', 'EUR'], AS: ['Amsterdam', 'EUR'], BR: ['Brussels', 'EUR'], LS: ['Lisbon', 'EUR'], MC: ['Madrid', 'EUR'], MI: ['Milan', 'EUR'], DE: ['Frankfurt', 'EUR'], VI: ['Vienna', 'EUR'], AT: ['Athens', 'EUR'], HE: ['Helsinki', 'EUR'], IR: ['Dublin', 'EUR'], L: ['London', 'GBP'], ST: ['Stockholm', 'SEK'], CO: ['Copenhagen', 'DKK'], OL: ['Oslo', 'NOK'], WA: ['Warsaw', 'PLN'], BD: ['Budapest', 'HUF'] };
+const homeOf = t => { const h = HOMES[/\.([A-Z]{1,2})$/.exec(t || '')?.[1]]; return h ? { city: h[0], cur: h[1] } : null; };
+
+const SIGNS = [['NT$', 'TWD'], ['HK$', 'HKD'], ['US$', 'USD'], ['CA$', 'CAD'], ['AU$', 'AUD'], ['NZ$', 'NZD'], ['MX$', 'MXN'], ['S$', 'SGD'], ['C$', 'CAD'], ['A$', 'AUD'], ['R$', 'BRL'], ['€', 'EUR'], ['£', 'GBP'], ['¥', 'JPY'], ['₹', 'INR'], ['₩', 'KRW'], ['₪', 'ILS'], ['฿', 'THB'], ['₱', 'PHP'], ['₺', 'TRY']];
+// "€341.5", "341.5 EUR", "HK$88", "4,210p" (London prices are in pence). Returns the same text without the currency, and what one unit is worth in dollars. null = two currencies, or one there is no rate for.
+function readMoney(raw) {
+  let t = String(raw), cur = 'USD', part = 1; const seen = new Set(), take = (re, c, p = 1) => { t = t.replace(re, () => { seen.add(c + p); cur = c; part = p; return ''; }); };
+  take(/GBp|\bGBX\b|(?<=\d)\s*p\b/g, 'GBP', 0.01);
+  for (const [s, c] of SIGNS) if (t.includes(s)) take(new RegExp(s.replace('$', '\\$'), 'g'), c);
+  for (const c of ['USD', ...Object.keys(fx?.usd || {})]) take(new RegExp(`(?<![a-z])${c}(?![a-z])`, 'gi'), c);
+  if (seen.size > 1 || (seen.size && t.includes('$')) || !canConvert(cur)) return null;
+  return { text: t.trim(), cur, rate: cur === 'USD' ? 1 : fx.usd[cur] * part, note: cur === 'USD' ? '' : `Typed as ${String(raw).trim().replace(/^=/, '')}, turned into dollars at ${rateLine(cur)}.` };
+}
+// Every money figure of one saved company, in dollars. One rate for everything, so growth and margins stay exactly as the company reported them.
+function inDollars(c) {
+  if (!c.cur || c.cur === 'USD') return c; const r = fx?.usd[c.cur]; if (!r) throw new Error(`I have no exchange rate for ${c.cur} right now.`);
+  const x = v => typeof v === 'number' ? v * r : v, all = o => o && Object.fromEntries(Object.entries(o).map(([k, v]) => [k, x(v)]));
+  if (c.ltm) return { ...c, ltm: all(c.ltm), debt: x(c.debt), cash: x(c.cash), int: x(c.int), h: c.h.map(all), rate: rateLine(c.cur) };
+  const say = `Reported in ${c.cur}, turned into dollars at ${rateLine(c.cur)}.`;
+  return { ...c, v: Object.fromEntries(Object.entries(c.v).map(([k, v]) => [k, k === 'shares' ? v : x(v)])), src: Object.fromEntries(Object.entries(c.src).map(([k, s]) => [k, k === 'shares' || c.v[k] == null ? { ...s, bridge: s.bridge?.map(([n, v]) => [n, x(v)]) } : { ...s, note: `${s.note ? s.note + ' ' : ''}${say}`, parts: s.parts?.map(p => ({ ...p, v: x(p.v) })), bridge: s.bridge?.map(([n, v]) => [n, x(v)]) }])) };
+}
+
+return { setRates, rateLine, canConvert, homeOf, readMoney, inDollars };
+})();
+
 const { canFind, closeFind, findNumber, askKey } = (() => {
 // "Where do I find this?": what a number means, which page shows it, what its line is called, and a box to type it in. Opened from the builder. Same file in DCFella and CCAlly.
 // The page labels were read off each site on 22 December 2026. They only link out: nothing is fetched from these sites.
 
 
 
+
 const dash = t => encodeURIComponent(t.replace(/\./g, '-')), dot = t => encodeURIComponent(t.replace(/-/g, '.'));
 const SITES = {
-  yahoo: ['Yahoo Finance', (t, p) => t ? `https://finance.yahoo.com/quote/${dash(t)}/${p}` : 'https://finance.yahoo.com/'],
+  yahoo: ['Yahoo Finance', (t, p) => t ? `https://finance.yahoo.com/quote/${homeOf(t) ? encodeURIComponent(t) : dash(t)}/${p}` : 'https://finance.yahoo.com/'],
   finviz: ['Finviz', t => t ? `https://finviz.com/quote.ashx?t=${dash(t)}` : 'https://finviz.com/'],
   tv: ['TradingView', (t, p) => t ? `https://www.tradingview.com/symbols/${dot(t)}/${p}` : 'https://www.tradingview.com/'],
   gov: ['US Treasury', () => 'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve', 1],
@@ -1967,19 +2025,30 @@ function dialog(html, name) {
 }
 const out = (url, text, cls = '') => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="${cls}">${text}</a>`;
 
-// o: k which number, t ticker, name, label, was the number there now, parse(text) -> number or undefined, say(number) -> words, money: counted in $ or shares, millions, use(number, site), auto: offer prices by themselves, back: focus after
+// What to do when a site shows another currency, or counts another kind of share.
+const abroad = o => {
+  const h = homeOf(o.t); if (h && o.k === 'price') return `<p class="fd-fine">${h.cur === 'GBP' ? 'This company trades in London, where prices are in pence. Type a p after the number, such as 1,234p, and I’ll turn it into dollars.' : `This company trades in ${h.city}, in ${h.cur}. Type the currency after the price, such as 175.2 ${h.cur}, and I’ll turn it into dollars.`}</p>`;
+  const say = o.k === 'shares' && o.ratio && o.ratio !== 1 ? `One US share of this company stands for ${Number(o.ratio.toFixed(4))} ordinary shares, and these sites count ordinary ones. Divide by ${Number(o.ratio.toFixed(4))}: you can type the sum, such as =5,000M/${Number(o.ratio.toFixed(4))}.`
+    : o.k === 'price' && o.ratio && o.ratio !== 1 ? 'Use the US price, in dollars. The price on its home exchange is for a different kind of share.'
+    : !o.paid ? '' : o.cur && o.cur !== 'USD' && o.k !== 'price' ? `This company reports in ${o.cur}, and these sites usually show ${o.cur} too. Type the currency after the number, such as 900M ${o.cur}, and I’ll turn it into dollars.`
+    : 'Not in dollars? Type the currency too, such as 341.5 EUR, £42 or 4,210p. I’ll turn it into dollars.';
+  return say ? `<p class="fd-fine">${esc(say)}</p>` : '';
+};
+// o: cur the currency its reports use, when that isn't dollars; ratio how many ordinary shares one US share stands for; paid: an amount of money.
+// k which number, t ticker, name, label, was the number there now, parse(text) -> number or undefined, say(number) -> words, money: counted in $ or shares, millions, use(number, site), auto: offer prices by themselves, back: focus after
 function findNumber(o) {
-  const [means, all] = WHERE[o.k], T = o.t || ''; let at = Math.max(0, all.findIndex(x => x.site === liked));
+  const [means, every] = WHERE[o.k], home = homeOf(o.t), all = home ? every.filter(x => x.site !== 'finviz') : every, full = o.t || ''; // Finviz has US shares only
+  let at = Math.max(0, all.findIndex(x => x.site === liked));
   const q = s => box.querySelector(s);
   dialog(`<p class="fd-means">${esc(means)}</p>
     ${o.auto ? '<p class="fd-auto"><button type="button" class="btn quiet" id="fd-auto">Fill in prices for me</button><span>Free. Takes about a minute, once.</span></p>' : ''}
     ${all.length > 1 ? `<div class="fd-sites" role="group" aria-label="Where to look">${all.map((x, i) => `<button type="button" data-i="${i}">${SITES[x.site][0]}</button>`).join('')}</div>` : ''}<div id="fd-steps"></div>
-    <form id="fd-form"><label for="fd-in">${all.length ? 'Type or paste what it says' : 'Your number'}</label><div><input id="fd-in" autocomplete="off" spellcheck="false" inputmode="text" maxlength="60"><button class="btn" disabled>Use it</button></div><p id="fd-say" role="status"></p></form>`, `${esc(o.label)}${o.name ? ` <span>${esc(o.name)}</span>` : ''}`);
+    <form id="fd-form"><label for="fd-in">${all.length ? 'Type or paste what it says' : 'Your number'}</label><div><input id="fd-in" autocomplete="off" spellcheck="false" inputmode="text" maxlength="60"><button class="btn" disabled>Use it</button></div><p id="fd-say" role="status"></p>${abroad(o)}</form>`, `${esc(o.label)}${o.name ? ` <span>${esc(o.name)}</span>` : ''}`);
   const inp = q('#fd-in'), go = q('#fd-form .btn'), say = q('#fd-say');
   // A plain number copied from a page that counts in thousands gets its K here, so nobody has to know.
   const value = () => { const raw = inp.value.trim(); return raw ? o.parse(all[at]?.k && /^[\s$(\-−\u202a-\u202e]*[\d,]+[\s)\u202a-\u202e]*$/.test(raw) ? raw.replace(/([\d,]+)/, '$1K') : raw) : undefined; };
   const steps = () => {
-    const x = all[at]; if (!x) return; const [site, url, general] = SITES[x.site];
+    const x = all[at]; if (!x) return; const T = home && x.site !== 'yahoo' ? '' : full; const [site, url, general] = SITES[x.site];
     box.querySelectorAll('[data-i]').forEach((b, i) => b.setAttribute('aria-pressed', i === at));
     q('#fd-steps').innerHTML = `<ol><li>${out(url(T, x.page), `Open ${T && !general ? esc(T) + ' on ' : ''}${site}`, 'btn')}<span>${T || general ? `It opens in a new tab, on ${x.where}.` : `Search for ${esc(o.name || 'the company')} there, then go to ${x.where}.`}</span></li><li>Look for this line:<div class="fd-line"><b>${esc(x.line)}</b>${x.eg ? `<i>${esc(x.eg)}</i>` : '<i>the number</i>'}</div>${x.eg ? '<span>The number shown is Apple’s in December 2026, so you know what to expect.</span>' : ''}${x.note ? `<span>${x.eg ? ' ' : ''}${esc(x.note)}</span>` : ''}</li></ol>`; check();
   };
@@ -1988,7 +2057,7 @@ function findNumber(o) {
     say.className = off ? 'warn' : ''; say.textContent = !raw ? '' : v === undefined ? 'I can’t read that as this kind of number yet.' : `That’s ${o.say(v)}.${off ? ` It was ${o.say(o.was)}, so check you have the right line${o.money ? ' and the right letter: K, M, B or T' : ''}.` : ''}`;
   };
   box.querySelectorAll('[data-i]').forEach(b => { b.onclick = () => { at = Number(b.dataset.i); liked = all[at].site; steps(); }; });
-  inp.oninput = check; q('#fd-form').onsubmit = e => { e.preventDefault(); const v = value(); if (v === undefined) return; box.close(); o.use(v, all[at] ? SITES[all[at].site][0] : ''); };
+  inp.oninput = check; q('#fd-form').onsubmit = e => { e.preventDefault(); const v = value(); if (v === undefined) return; box.close(); o.use(v, all[at] ? SITES[all[at].site][0] : '', inp.value.trim()); };
   if (o.auto) q('#fd-auto').onclick = () => askKey(o.auto, o.back);
   box.onclose = () => o.back?.(); steps(); (matchMedia('(pointer: fine)').matches ? inp : q('#fd-title')).focus();
 }
@@ -2000,7 +2069,7 @@ function askKey(done, back) {
     dialog(`<p class="fd-means">The Mac app keeps your key in the Mac’s own Keychain. Add it in Data Settings, and prices fill in by themselves.</p><ol><li>${out('https://finnhub.io/register', 'Get a free key', 'btn')}<span>Sign up at Finnhub, then copy the long code called API key.</span></li><li><button type="button" class="btn quiet" id="fd-set">Open Data Settings</button><span>Paste it there and press Save.</span></li></ol><p class="fd-fine">Finnhub’s free plan is for personal use, so don’t republish its prices.</p>`, 'Today’s prices, by themselves');
     q('#fd-set').onclick = () => { box.close(); native.settings().catch(() => {}); }; box.onclose = () => back?.(); return;
   }
-  dialog(`<p class="fd-means">Finnhub is a price service. It gives each person a free key, which is like a library card for its prices. You do this once.</p>
+  dialog(`<p class="fd-means">Finnhub is a price service. It gives each person a free key, which is like a library card for its prices. It covers every company that trades in the US, including ones from other countries such as Toyota and SAP. You do this once.</p>
     <ol><li>${out('https://finnhub.io/register', 'Get a free key', 'btn')}<span>Opens Finnhub in a new tab. Sign up there, or sign in.</span></li><li>Copy the long code called <b>API key</b> from its Dashboard page.</li>
     <li><form id="fd-form"><label for="fd-in">Paste it here</label><div><input id="fd-in" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300"><button class="btn">Check it</button></div><p id="fd-say" role="status">${have ? 'A key is saved in this browser and working. Paste a new one to replace it.' : ''}</p></form></li></ol>
     <p class="fd-fine">Your key is saved in this browser only, and is sent to Finnhub and nobody else. The free plan is for personal use, so don’t republish its prices.${have ? ' <button type="button" id="fd-forget">Forget my key</button>' : ''}</p>`, 'Today’s prices, by themselves');
@@ -2086,18 +2155,19 @@ function latest(facts) {
   const raw = (facts.facts['us-gaap'].Assets?.units?.USD || []).filter(x => /^(10-K|20-F|40-F)$/.test(x.form) && x.end < e.end && x.fp === 'FY').sort((a, b) => a.end < b.end ? -1 : a.end > b.end ? 1 : a.filed < b.filed ? 1 : -1).at(-1); return { ref: e.end, accn: e.accn, form: e.form, filed: e.filed, year: /^10-Q/.test(e.form) ? raw?.accn : null };
 }
 
+// `pages.foreign` = a company from outside the US (scripts/foreign.mjs): one full report a year, amounts in `pages.cur`, and under international rules (`pages.ifrs`) rent agreements count as debt.
 // `pages` = {cash, balance, year}: that report's own printed statements, and the cash flow statement of the last yearly report, when we could read them
 function fromFacts(facts, today = new Date().toISOString().slice(0, 10), pages = {}) {
   const R = reader(facts), v = {}, src = {}, put = (k, val, s) => { v[k] = val; src[k] = s; }, none = note => { for (const k of ['shares', 'netDebt', 'sales', 'ebitda', 'ebit', 'earn']) put(k, null, gap(note)); };
   const ends = ['Assets', 'StockholdersEquity', 'LiabilitiesAndStockholdersEquity'].flatMap(t => R.list(t).filter(e => !e.start).map(e => e.end)), ref = ends.sort().at(-1);
   if (!ref) { none(facts.facts?.['ifrs-full'] ? 'This company reports under IFRS, which I can’t read yet. Type the number from its report.' : 'The SEC has no US-dollar GAAP figures for this company. Type the number from its report.'); return { v, src, ref: null }; }
-  const old = day(today) - day(ref) > 200 ? `The latest report I can find is for ${ref}. That is old. ` : '';
+  const away = !!pages.foreign, $ = pages.cur && pages.cur !== 'USD' ? pages.cur + ' ' : '$', old = day(today) - day(ref) > (away ? 480 : 200) ? `The latest report I can find is for ${ref}. That is old. ` : '';
   const flag = (...n) => { const note = [old.trim(), ...n].filter(Boolean).join(' '); return { flag: note ? 'check' : '', note }; };
   const why = (tags, what) => { const t = tags.map(x => R.ltm(x, ref)).filter(x => x.why && x.why !== 'not reported').sort((a, b) => (b.last || '').localeCompare(a.last || ''))[0]; return `I can’t build the last twelve months of ${what} to ${ref}` + (t ? `: ${t.why}.` : ': the company uses no tag I know for it.') + ' Type it from the report.'; };
 
   // sales
   const rev = REVENUE.map(t => R.ltm(t, ref)).filter(r => r.v != null).sort((a, b) => b.v - a.v);
-  if (rev.length) { const lo = rev.at(-1), odd = rev[0].v > lo.v * 1.01; put('sales', rev[0].v, source(rev[0].parts, ref, { tag: rev[0].tag, ...flag(odd && `The filing has two sales totals. I used the larger; the other is $${lo.v.toFixed(1)}M.`) })); } else put('sales', null, gap(why(REVENUE, 'sales')));
+  if (rev.length) { const lo = rev.at(-1), odd = rev[0].v > lo.v * 1.01; put('sales', rev[0].v, source(rev[0].parts, ref, { tag: rev[0].tag, ...flag(odd && `The filing has two sales totals. I used the larger; the other is ${$}${lo.v.toFixed(1)}M.`) })); } else put('sales', null, gap(why(REVENUE, 'sales')));
 
   // earnings
   const ni = R.first(EARN, t => R.ltm(t, ref));
@@ -2124,13 +2194,13 @@ function fromFacts(facts, today = new Date().toISOString().slice(0, 10), pages =
     if (bad) stuck = `The cash flow statement has a line called “${bad.label}”, but I can’t build its last twelve months: ${bad.r.why}. Without it EBITDA would be too low, so add it up from the report.`;
     else { const all = got.find(x => DA.includes(x.tag)), rest = got.filter(x => x !== all), sum = rest.reduce((a, x) => a + x.r.v, 0), use = all && rest.length > 1 && Math.abs(sum - all.r.v) < all.r.v * 0.005 ? [all] : got; da = { v: use.reduce((a, x) => a + x.r.v, 0), bits: use.map(x => [x.label, x.r]) }; if (own.length && use === got) say = `This includes “${own[0].label}”, a line the company names in its own way. Check that it belongs.`; }
   } else if (dep && am && (!whole || dep.v + am.v > whole.v * 1.05)) { da = { v: dep.v + am.v, bits: [['Depreciation', dep], ['Amortization', am]] }; say = whole ? 'Depreciation and amortization add up to more than the combined line, so I used the two separate lines.' : 'Depreciation and amortization are reported on separate lines. I added them.'; }
-  else if (whole) { da = { v: whole.v, bits: [['Depreciation and amortization', whole]] }; if (am && am.v > 0) say = `The company also reports $${am.v.toFixed(1)}M of amortization, and I couldn’t tell whether it is already in here. Check the cash flow statement.`; }
+  else if (whole) { da = { v: whole.v, bits: [['Depreciation and amortization', whole]] }; if (am && am.v > 0) say = `The company also reports ${$}${am.v.toFixed(1)}M of amortization, and I couldn’t tell whether it is already in here. Check the cash flow statement.`; }
   if (ebit && da) {
     const parts = [...ebit.parts.map(p => ({ ...p, of: 'EBIT' })), ...da.bits.flatMap(([n, r]) => r.parts.map(p => ({ ...p, of: n })))];
     put('ebitda', ebit.v + da.v, source(parts, ref, { bridge: [['EBIT', ebit.v], ...da.bits.map(([n, r]) => [n, r.v])], ...flag(built, say) }));
   } else {
     const half = dep || am;
-    put('ebitda', null, { ...gap(!ebit ? 'EBITDA starts from operating profit, which is missing.' : stuck ? stuck : half ? `I found ${dep ? 'depreciation' : 'amortization'} ($${half.v.toFixed(1)}M) but not ${dep ? 'amortization' : 'depreciation'} for the same twelve months, so EBITDA would be too low. Add it up from the cash flow statement.` : why([...DA, ...DEP, ...AMORT], 'depreciation and amortization')), bridge: ebit ? [['EBIT', ebit.v], ...(half ? [[dep ? 'Depreciation' : 'Amortization', half.v]] : [])] : undefined });
+    put('ebitda', null, { ...gap(!ebit ? 'EBITDA starts from operating profit, which is missing.' : stuck ? stuck : half ? `I found ${dep ? 'depreciation' : 'amortization'} (${$}${half.v.toFixed(1)}M) but not ${dep ? 'amortization' : 'depreciation'} for the same twelve months, so EBITDA would be too low. Add it up from the cash flow statement.` : why([...DA, ...DEP, ...AMORT], 'depreciation and amortization')), bridge: ebit ? [['EBIT', ebit.v], ...(half ? [[dep ? 'Depreciation' : 'Amortization', half.v]] : [])] : undefined });
   }
 
   // diluted shares: the newest quarter's average, not a twelve-month figure
@@ -2142,10 +2212,10 @@ function fromFacts(facts, today = new Date().toISOString().slice(0, 10), pages =
     const n = both.val * (unit || 1) / M, wrong = c ? n / c < 0.01 : n < 1, off = c && (n / c > 1.35 || n / c < 0.8);
     // A yearly report only gives the average over the whole year. The count on its cover is newer: use that, plus the extra shares options and the like could add.
     const plain = R.list('WeightedAverageNumberOfSharesOutstandingBasic', 'shares').find(e => e.start === both.start && e.end === both.end), late = cover && day(cover.end) - day(ref), extra = plain && unit === 1 ? (both.val - plain.val) / M : -1;
-    const newer = c && span(both) > 120 && extra >= 0 && late >= 0 && late < 150 && c / (plain.val / M) > 0.85 && c / (plain.val / M) < 1.15;
+    const newer = !away && c && span(both) > 120 && extra >= 0 && late >= 0 && late < 150 && c / (plain.val / M) > 0.85 && c / (plain.val / M) < 1.15;
     if (newer) put('shares', c + extra, source([R.part('Shares on the report’s cover', cover), { ...R.part('Extra shares options could add', both), v: extra }], ref, { period: `counted ${cover.end}`, tag: 'EntityCommonStockSharesOutstanding', ...(ni && ni.v < 0 ? flag('The company made a loss, so the filing may leave some possible shares out.') : { note: 'The newest count, from the report’s cover, plus the extra shares options could add.' }) }));
     else if (wrong) put('shares', null, gap(`The filing gives ${both.val.toLocaleString('en-US')} diluted shares, which ${c ? `can’t be right next to the ${c.toFixed(1)}M on its cover` : 'looks far too few, so its units are probably wrong'}. Type it from the income statement.`));
-    else put('shares', n, source([{ ...R.part('Average diluted shares', both), v: n }], ref, { period: `${Math.round(span(both) / 7)} weeks to ${ref}`, tag: 'WeightedAverageNumberOfDilutedSharesOutstanding', ...flag(unit > 1 && `The filing’s data gives this as ${both.val.toLocaleString('en-US')}. I read that as ${unit === 1e6 ? 'millions' : 'thousands'}, because its cover shows ${c.toFixed(1)}M shares.`, span(both) > 120 && 'This is the average over the whole year, because the last quarter is not given on its own.', off && `The report’s cover shows ${c.toFixed(1)}M shares. A split or a second share class could explain the gap.`, ni && ni.v < 0 && 'The company made a loss, so the filing may leave some possible shares out.') }));
+    else put('shares', n, source([{ ...R.part('Average diluted shares', both), v: n }], ref, { period: `${Math.round(span(both) / 7)} weeks to ${ref}`, tag: 'WeightedAverageNumberOfDilutedSharesOutstanding', ...flag(unit > 1 && `The filing’s data gives this as ${both.val.toLocaleString('en-US')}. I read that as ${unit === 1e6 ? 'millions' : 'thousands'}, because its cover shows ${c.toFixed(1)}M shares.`, !away && span(both) > 120 && 'This is the average over the whole year, because the last quarter is not given on its own.', off && `The report’s cover shows ${c.toFixed(1)}M shares. A split or a second share class could explain the gap.`, ni && ni.v < 0 && 'The company made a loss, so the filing may leave some possible shares out.') }));
   } else put('shares', null, gap(`No diluted share count for the period to ${ref}. Type it from the income statement.` + (cover ? ` The cover page shows ${(cover.val / M).toFixed(1)}M basic shares.` : '')));
 
   // net debt = everything borrowed - cash and short-term investments, on the balance date
@@ -2153,19 +2223,19 @@ function fromFacts(facts, today = new Date().toISOString().slice(0, 10), pages =
   const debt = []; if (long) { debt.push(['Long-term debt', long]); if (sAll) debt.push(['Debt due within a year', sAll]); else { if (sLt) debt.push(['Long-term debt due within a year', sLt]); if (sX[0]) debt.push(['Short-term borrowing', sX[0]]); } } else if (total) { debt.push(['Total long-term debt', total]); if (sX[0]) debt.push(['Short-term borrowing', sX[0]]); } else if (sAll) debt.push(['Debt due within a year', sAll]); else { if (sLt) debt.push(['Long-term debt due within a year', sLt]); if (sX[0]) debt.push(['Short-term borrowing', sX[0]]); }
   const B = pages.balance?.ends?.[0] === ref ? pages.balance.rows : [], below = B.slice(B.findIndex(r => r.tag === 'Assets') + 1);
   // the printed balance sheet has the last word: its debt lines add up without overlaps, while the notes repeat totals
-  const known = [...LONG, 'LongTermDebt', ...SHORT_ALL, ...SHORT_LT, ...SHORT_X], onPage = below.filter(r => r.vals[0] > 0 && !/\btotal\b/i.test(r.label) && (known.includes(r.tag) || (LOAN.test(r.label) && !/receivable|securit|investment|issuance|asset|stock|capital/i.test(r.label))));
-  const own = onPage.filter(r => !known.includes(r.tag)), asRow = r => ({ tag: r.tag, v: r.vals[0], e: { val: r.vals[0] * M, end: ref, form: cash?.e.form, filed: cash?.e.filed, accn: cash?.e.accn } });
+  const known = [...LONG, 'LongTermDebt', ...SHORT_ALL, ...SHORT_LT, ...SHORT_X], rent = r => pages.ifrs && /\bleas(e|es|ing)\b/i.test(r.label) && !/receivable|asset/i.test(r.label), onPage = below.filter(r => r.vals[0] > 0 && !/\btotal\b/i.test(r.label) && (known.includes(r.tag) || rent(r) || (LOAN.test(r.label) && !/receivable|securit|investment|issuance|asset|stock|capital/i.test(r.label))));
+  const own = onPage.filter(r => !known.includes(r.tag) && !rent(r)), noRent = pages.leases > 0 && !onPage.some(rent) && pages.leases > 0.03 * debt.reduce((a, d) => a + d[1].v, 0), asRow = r => ({ tag: r.tag, v: r.vals[0], e: { val: r.vals[0] * M, end: ref, form: cash?.e.form, filed: cash?.e.filed, accn: cash?.e.accn } });
   const offPage = debt.length && B.length > 8 && !onPage.length; if (onPage.length) debt.splice(0, debt.length, ...onPage.map(r => [r.label, asRow(r)]));
   if (cash) {
     const bits = [...debt.map(([n, r]) => [n, r.v, r]), ['Cash', -cash.v, cash], ...(inv ? [['Short-term investments', -inv.v, inv]] : [])];
     const lost = !debt.length && R.lately([...LONG, 'LongTermDebt', ...SHORT_ALL, ...SHORT_LT, ...SHORT_X], ref);
-    const used = new Set([cash.tag, inv?.tag]), stop = B.findIndex(r => r.tag === 'AssetsCurrent');
+    const used = new Set([cash.tag, inv?.tag]), stop = B.findIndex(r => r.tag === 'AssetsCurrent'), begin = B.findIndex(r => r.tag === 'AssetsNoncurrent') + 1; // some balance sheets print long-term assets first
     // other short-term investments printed above "total current assets"
-    const more = B.slice(0, Math.max(0, stop)).filter(r => !used.has(r.tag) && r.vals[0] > 0 && LIQUID.test(r.label) && !NOT_LIQUID.test(r.label) && Math.abs(r.vals[0] - (inv?.v || 0)) > 0.0005);
+    const more = B.slice(begin < stop ? begin : 0, Math.max(0, stop)).filter(r => !used.has(r.tag) && r.vals[0] > 0 && LIQUID.test(r.label) && !NOT_LIQUID.test(r.label) && Math.abs(r.vals[0] - (inv?.v || 0)) > 0.0005);
     for (const r of more) bits.push([r.label, -r.vals[0], { e: { val: r.vals[0] * M, end: ref, form: cash.e.form, filed: cash.e.filed, accn: cash.e.accn } }]);
     const shares = more.find(r => /equity/i.test(r.label));
     const clean = !debt.length && !lost && B.length > 8;
-    put('netDebt', bits.reduce((s, b) => s + b[1], 0), source(bits.map(([n, x, r]) => ({ ...R.part(n, r.e), v: x })), ref, { period: `On ${ref}`, bridge: bits.map(b => [b[0], b[1]]), ...(clean && !old ? { flag: '', note: 'The balance sheet has no loan or bond line, so net debt is just the cash, below zero.' } : flag(own.length ? `This counts “${own[0].label}” ($${own[0].vals[0].toFixed(1)}M) as debt, by its name on the balance sheet. Check that it belongs.` : offPage ? 'This debt is in the notes but has no line of its own on the balance sheet. Check it.' : lost ? 'It reported debt within the last year, but not on this date. This counts cash only, so check the balance sheet.' : !debt.length && 'I found no debt line, so this counts cash only. Check the balance sheet.', shares && `This takes off “${shares.label}”, which can swing in value. Some people leave that out.`)) }));
+    put('netDebt', bits.reduce((s, b) => s + b[1], 0), source(bits.map(([n, x, r]) => ({ ...R.part(n, r.e), v: x })), ref, { period: `On ${ref}`, bridge: bits.map(b => [b[0], b[1]]), ...(clean && !old && !noRent ? { flag: '', note: 'The balance sheet has no loan or bond line, so net debt is just the cash, below zero.' } : flag(noRent && `It also owes ${$}${pages.leases.toFixed(1)}M on leases, and I couldn’t tell whether that is already in here. Check the debt note.`, own.length ? `This counts “${own[0].label}” (${$}${own[0].vals[0].toFixed(1)}M) as debt, by its name on the balance sheet. Check that it belongs.` : offPage ? 'This debt is in the notes but has no line of its own on the balance sheet. Check it.' : lost ? 'It reported debt within the last year, but not on this date. This counts cash only, so check the balance sheet.' : !debt.length && 'I found no debt line, so this counts cash only. Check the balance sheet.', shares && `This takes off “${shares.label}”, which can swing in value. Some people leave that out.`)) }));
   } else put('netDebt', null, gap(`No cash figure for ${ref}. Type debt minus cash from the balance sheet.`));
   return { v, src, ref };
 }
@@ -2211,9 +2281,9 @@ const TAGS = {
 };
 const NAME = { sales: 'Sales', ebitda: 'EBITDA', ebit: 'EBIT', shares: 'Shares', netDebt: 'Net debt' };
 const big1 = v => v == null ? null : Math.round(v * 10) / 10;
-function fromSec(facts, pages = {}, today) {
+function fromSec(facts, pages = {}, today) { // pages.foreign: a company from outside the US, whose yearly report is a 20-F or 40-F
   const R = reader(facts), last = latest(facts); if (!last) return null;
-  const years = tag => R.list(tag).filter(e => e.start && days(e) >= 340 && days(e) <= 385 && /^10-K/.test(e.form));
+  const years = tag => R.list(tag).filter(e => e.start && days(e) >= 340 && days(e) <= 385 && (pages.foreign ? /^(20-F|40-F)/ : /^10-K/).test(e.form));
   // sales: the largest of the totals a filing gives for that year. Other lines: the first tag that has that year.
   const at = (k, end) => { const got = TAGS[k].map(t => years(t).find(e => e.end === end)).filter(Boolean); if (!got.length) return null; return k === 'rev' ? got.reduce((a, b) => b.val > a.val ? b : a) : got[0]; };
   const ends = [...new Set(TAGS.rev.flatMap(t => years(t).map(e => e.end)))].sort().slice(-6);
@@ -2223,7 +2293,7 @@ function fromSec(facts, pages = {}, today) {
   const capex = R.first(TAGS.capex, t => R.ltm(t, now.ref)), split = s => bridge.filter(b => b[1] * s > 0).reduce((a, b) => a + Math.abs(b[1]), 0);
   // tax actually booked over the last three profitable years, kept between 12% and 30% so one odd year can't bend the model
   const paid = h.slice(-3).filter(y => y.pre > 0 && y.taxes != null), rate = paid.length ? paid.reduce((a, y) => a + y.taxes, 0) / paid.reduce((a, y) => a + y.pre, 0) : null;
-  const float = Object.values(facts.facts.dei?.EntityPublicFloat?.units || {}).flat().filter(x => /^10-K/.test(x.form) && x.val > 0).sort((a, b) => a.filed < b.filed ? -1 : 1).at(-1);
+  const float = Object.values(facts.facts.dei?.EntityPublicFloat?.units || {}).flat().filter(x => !pages.foreign && /^10-K/.test(x.form) && x.val > 0).sort((a, b) => a.filed < b.filed ? -1 : 1).at(-1);
   const notes = ['sales', 'ebitda', 'ebit', 'shares', 'netDebt'].filter(k => now.src[k]?.flag === 'check').map(k => `${NAME[k]}: ${now.src[k].note}`);
   return {
     asof: now.ref, form: last.form, filed: last.filed, url: filingUrl(facts.cik, last.accn), notes,
@@ -2235,14 +2305,15 @@ function fromSec(facts, pages = {}, today) {
   };
 }
 // The model needs all of these. Banks and insurers have no operating profit line, so they fall out here, which is right: a DCF of this kind doesn't suit them.
+// A company from outside the US has `cur`, its currency, and no market value on its cover.
 // The cover's market value only counts if it gives a believable price per share: some filings get its units wrong too.
-const sane = c => c.ltm.ebit <= c.ltm.rev && c.ltm.da >= 0 && c.ltm.capex >= 0 && c.debt >= 0 && c.cash >= 0 && c.float.v / c.shares > 0.3 && c.float.v / c.shares < 10000;
-const usable = c => !!c && [c.ltm.rev, c.ltm.ebit, c.ltm.da, c.ltm.capex, c.debt, c.cash, c.shares, c.float?.v].every(x => x != null) && c.ltm.rev > 0 && c.shares > 0 && c.h.length >= 3 && c.h.at(-1).ebit != null && c.h.at(0).rev > 0 && sane(c);
+const sane = c => c.ltm.ebit <= c.ltm.rev && c.ltm.da >= 0 && c.ltm.capex >= 0 && c.debt >= 0 && c.cash >= 0 && (c.cur ? true : c.float.v / c.shares > 0.3 && c.float.v / c.shares < 10000);
+const usable = c => !!c && [c.ltm.rev, c.ltm.ebit, c.ltm.da, c.ltm.capex, c.debt, c.cash, c.shares, c.cur || c.float?.v].every(x => x != null) && c.ltm.rev > 0 && c.shares > 0 && c.h.length >= (c.cur ? 2 : 3) && c.h.at(-1).ebit != null && c.h.at(0).rev > 0 && sane(c);
 
 return { fromSec, usable };
 })();
 
-const { startLookup, companyList, rate, industry, findCompany, findPrice } = (() => {
+const { startLookup, countryRisk, companyList, rate, industry, findCompany, findPrice } = (() => {
 // Where company figures come from. The website reads SEC figures collected ahead of time in data/.
 // The Mac app can also ask the SEC live. Prices come from the reader's own Finnhub key, in either place.
 
@@ -2250,13 +2321,17 @@ const { startLookup, companyList, rate, industry, findCompany, findPrice } = (()
 
 
 
-let index = null, fields = null;
+
+let index = null, fields = null, world = null;
 const json = async url => { const r = await fetch(url); if (!r.ok) throw new Error('missing'); return r.json(); };
-async function startLookup() { await prices.start(); if (location.protocol === 'file:') return null; [index, fields] = await Promise.all(['data/index.json', 'data/industry.json'].map(f => json(f).catch(() => null))); return index; }
+async function startLookup() { await prices.start(); if (location.protocol === 'file:') return null; [index, fields, world] = await Promise.all(['data/index.json', 'data/industry.json', 'data/world.json'].map(f => json(f).catch(() => null)));
+  if (index && world) { setRates(world.fx); const have = new Set(index.list.flatMap(c => [c.t, c.cik])); index = { ...index, list: [...index.list, ...world.list.filter(c => !have.has(c.t) && !have.has(c.cik))] }; } return index; }
+// The extra return people want for the risk of a country, from NYU Stern. Zero for the safest ones, and for a country the table doesn't have, name is ''.
+const countryRisk = where => { const v = world?.risk?.[where]; return { v: v || 0, name: v == null ? '' : where, on: world?.riskOn || '' }; };
 const companyList = () => index?.list || [];
 const rate = E => ({ rf: E.RF, on: '2026-12-18', erp: E.ERP, erpOn: '2026-12-01', ...index?.market });
 // How bumpy its industry is before debt, and how much of its sales sit in stock and unpaid bills: NYU Stern's yearly averages. Companies it doesn't list, and lenders and insurers, get the average outside finance.
-const industry = t => { if (!fields) return null; const g = fields.of[t]; const bu = fields.beta[g] ?? null, wc = fields.wc[g] ?? null; return { bu: bu ?? fields.market, wc: wc ?? fields.wcMarket, name: bu == null ? '' : fields.groups[g], wcName: wc == null ? '' : fields.groups[g], asof: fields.asof }; };
+const industry = t => { if (!fields) return null; const g = fields.of[t] ?? companyList().find(c => c.t === t)?.g; const bu = fields.beta[g] ?? null, wc = fields.wc[g] ?? null; return { bu: bu ?? fields.market, wc: wc ?? fields.wcMarket, name: bu == null ? '' : fields.groups[g], wcName: wc == null ? '' : fields.groups[g], asof: fields.asof }; };
 
 async function live(t) {
   let hit = companyList().find(c => c.t === t);
@@ -2270,14 +2345,15 @@ async function live(t) {
   return { t, name: hit.name, cik: hit.cik, ...c, how: 'live' };
 }
 async function findCompany(t) {
+  if (companyList().find(c => c.t === t)?.w) return { ...inDollars(await json(`data/w/${encodeURIComponent(t)}.json`)), how: 'saved', why: '' }; // the live lookup can't read these yearly reports
   const can = await native.status(); let why = null;
   if (can.sec) { try { return await live(t); } catch (e) { why = e; } }
   if (companyList().some(c => c.t === t)) return { ...await json(`data/c/${encodeURIComponent(t)}.json`), how: 'saved', why: why?.message || '' };
   throw why || new Error(`${t} isn’t in the free SEC set. Type its numbers instead.`);
 }
-async function findPrice(t) { if (!prices.ready()) return null; try { const [q, beta] = await Promise.all([prices.quote(t), prices.beta(t)]); return { ...q, beta }; } catch (e) { return { why: e.message }; } }
+async function findPrice(t) { if (homeOf(t)) return { why: `It trades in ${homeOf(t).city}, which the free price service doesn’t cover.` }; if (!prices.ready()) return null; try { const [q, beta] = await Promise.all([prices.quote(t), prices.beta(t)]); return { ...q, beta }; } catch (e) { return { why: e.message }; } }
 
-return { startLookup, companyList, rate, industry, findCompany, findPrice };
+return { startLookup, countryRisk, companyList, rate, industry, findCompany, findPrice };
 })();
 
 const { DEFAULT_MAKE_INPUTS, SHEETS, parseCell, renderMake } = (() => {
@@ -2429,7 +2505,7 @@ function renderMake(view, ctx) {
 
   const old = i => i.price > 0 && i.priceAt && !isFresh(i.priceAt.day);
   async function freshPrice(again) { // the reader's own Finnhub key, for the company on the sheet
-    const f = getMake().from; if (!f?.t || !prices.ready()) return;
+    const f = getMake().from; if (!f?.t || homeOf(f.t) || !prices.ready()) return;
     try { const p = await prices.quote(f.t, again), b = await prices.beta(f.t); if (!grid.isConnected || getMake().from?.t !== f.t) return; if (editing) { if (!again) return; finish(true); } commit(priced(getMake(), near(p.price, 2), { day: p.date, by: 'Finnhub', at: p.at }, b), !!again); if (again) guide.react('happy'); }
     catch (e) { if (again && grid.isConnected) toast(e.message); }
   }
@@ -2437,10 +2513,11 @@ function renderMake(view, ctx) {
   const NAME = { ebitda: 'ebitdaM' }, placeOf = w => { const k = w.key || w.k; return NAME[k] || k; };
   function find(w, c = 0) { // where this number lives on other sites, and a box to put it in
     if (editing) finish(true); const i = getMake(), k = placeOf(w), cell = sel, amount = w.f === 'm' || w.f === 'd'; if (!canFind(k)) return;
-    findNumber({ k, t: i.from?.t || '', name: i.from?.name || i.companyName, label: w.label.replace(/ \((\$M|M|\$)\)$/, ''), was: amount ? valOf(w, c, i) : 0, money: w.f === 'm', parse: raw => read(w, raw), say: v => w.k === 'shares' ? big(v).replace('$', '') + ' shares' : w.f === 'm' ? big(v) : FMT[w.f](v),
-      auto: k === 'price' && i.from?.t && !prices.ready() ? keyed : null, back: () => { if (grid.isConnected && cell?.isConnected) cell.focus({ preventScroll: true }); }, use: (v, site) => { if (!grid.isConnected) return; commit(patchOf(w, c, v, getMake(), site)); guide.react('happy'); } });
+    findNumber({ k, t: i.from?.t || '', name: i.from?.name || i.companyName, label: w.label.replace(/ \((\$M|M|\$)\)$/, ''), was: amount ? valOf(w, c, i) : 0, money: w.f === 'm', paid: cash(w), cur: i.from?.cur, ratio: i.from?.ratio, parse: raw => read(w, raw), say: v => w.k === 'shares' ? big(v).replace('$', '') + ' shares' : w.f === 'm' ? big(v) : FMT[w.f](v),
+      auto: k === 'price' && i.from?.t && !homeOf(i.from.t) && !prices.ready() ? keyed : null, back: () => { if (grid.isConnected && cell?.isConnected) cell.focus({ preventScroll: true }); }, use: (v, site) => { if (!grid.isConnected) return; commit(patchOf(w, c, v, getMake(), site)); guide.react('happy'); } });
   }
 
+  const cash = w => (w.f === 'm' || w.f === 'd') && w.k !== 'shares'; // a cell that holds an amount of money, so it can be typed in another currency
   function commit(patch, remember = true) { if (remember) { undo.push(getMake()); if (undo.length > 60) undo.shift(); } saveMake({ ...getMake(), ...patch }); refresh(); }
 
   function build() {
@@ -2456,7 +2533,7 @@ function renderMake(view, ctx) {
       <thead><tr><th></th>${[...L].slice(0, cols).map(c => `<th scope="col">${c}</th>`).join('')}</tr></thead>
       <tbody>${hasYears ? '<tr class="yr"><th scope="row">1</th><td></td><td></td>' + '<td data-y></td>'.repeat(5) + '</tr>' : ''}${s.rows.map((r, n) => {
         const no = n + (hasYears ? 2 : 1), cell = (c, cls, inner = '') => `<td role="gridcell" tabindex="-1" data-k="${r.k}" data-c="${c}" data-ref="${L[c + 1]}${no}" class="${cls}">${inner}</td>`;
-        const b = r.kind === 'in' ? cell(0, 'in' + (r.f === 's' ? ' txt' : '')) : r.kind === 'pick' ? cell(0, 'in pk', `<input id="co" list="cos" aria-label="Start from a real company" placeholder="AAPL" autocomplete="off" spellcheck="false" maxlength="60"><datalist id="cos">${choices().map(c => `<option value="${esc(c.name)} (${esc(c.t)})"></option>`).join('')}</datalist>`) : r.kind === 'toggle' ? cell(0, 'in pk', '<select aria-label="Which one to use"><option value="0">Growth</option><option value="1">Selling price</option></select>') : r.kind === 'calc' ? cell(0, 'out') : '<td></td>';
+        const b = r.kind === 'in' ? cell(0, 'in' + (r.f === 's' ? ' txt' : '')) : r.kind === 'pick' ? cell(0, 'in pk', `<input id="co" list="cos" aria-label="Start from a real company" placeholder="AAPL" autocomplete="off" spellcheck="false" maxlength="60"><datalist id="cos">${choices().map(c => `<option value="${esc(c.name)} (${esc(c.t)})">${c.w ? esc(c.w) : ''}</option>`).join('')}</datalist>`) : r.kind === 'toggle' ? cell(0, 'in pk', '<select aria-label="Which one to use"><option value="0">Growth</option><option value="1">Selling price</option></select>') : r.kind === 'calc' ? cell(0, 'out') : '<td></td>';
         const rest = hasYears ? (r.kind === 'row' ? [1, 2, 3, 4, 5].map(c => cell(c, 'out')).join('') : `<td class="hint" colspan="5">${esc(r.hint || '')}</td>`) : `<td class="hint">${esc(r.hint || r.words || '')}</td>`;
         return `<tr data-row="${r.k}" class="${r.strong ? 'strong' : ''}"><th scope="row">${no}</th><td class="lb">${esc(r.label)}</td>${b}${rest}</tr>`;
       }).join('')}</tbody></table>`;
@@ -2523,7 +2600,7 @@ function renderMake(view, ctx) {
     inp.onblur = () => editing && finish(true); if (start != null) inp.oninput();
     inp._before = before;
   }
-  function read(w, raw) { if (w.f === 's') return raw.slice(0, 60); const v = parseCell(raw, w.f); return isFinite(v) && v >= w.lo - 1e-12 && v <= w.hi + 1e-12 ? (w.k === 'startYear' ? Math.round(v) : v) : undefined; }
+  function read(w, raw) { if (w.f === 's') return raw.slice(0, 60); const m = cash(w) ? readMoney(raw) : { text: raw, rate: 1 }, v = m ? parseCell(m.text, w.f) * m.rate : NaN; return isFinite(v) && v >= w.lo - 1e-12 && v <= w.hi + 1e-12 ? (w.k === 'startYear' ? Math.round(v) : v) : undefined; }
   function finish(keep) {
     if (!editing) return; const w = rowOf(sel.dataset.k), inp = sel.querySelector('input'), bad = read(w, inp.value) === undefined, before = inp._before; editing = false;
     if (!keep || bad) saveMake(before);
@@ -2545,7 +2622,7 @@ function renderMake(view, ctx) {
     if (e.target.id === 'co') { if (e.key === 'Enter') { e.preventDefault(); pick(e.target); } else if (e.key === 'Escape') e.stopPropagation(); return; } if (e.target.tagName === 'SELECT') { return; }
     if (editing) { if (e.key === 'Enter') { e.preventDefault(); finish(true); nextInput(e.shiftKey ? -1 : 1) || sel.focus(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); sel.focus(); } else if (e.key === 'Tab') { finish(true); if (nextInput(e.shiftKey ? -1 : 1)) e.preventDefault(); } return; }
     const A = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
-    if (A) { e.preventDefault(); move(...A); } else if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); edit(); } else if ((e.key === 'Backspace' || e.key === 'Delete') && sel.classList.contains('in')) { e.preventDefault(); edit(''); } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1 && /[\w$.(=\-]/.test(e.key) && sel.classList.contains('in')) { e.preventDefault(); edit(e.key); }
+    if (A) { e.preventDefault(); move(...A); } else if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); edit(); } else if ((e.key === 'Backspace' || e.key === 'Delete') && sel.classList.contains('in')) { e.preventDefault(); edit(''); } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1 && /[\w$€£¥₹₩.(=\-]/.test(e.key) && sel.classList.contains('in')) { e.preventDefault(); edit(e.key); }
   });
   $('find').addEventListener('pointerdown', e => e.preventDefault()); $('find').onclick = () => { if (sel) find(rowOf(sel.dataset.k), Number(sel.dataset.c)); };
   let nudging = false;
@@ -2557,7 +2634,7 @@ function renderMake(view, ctx) {
   tabs.onkeydown = e => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d && SHEETS[sheet + d]) { open(sheet + d); $('sheet-' + sheet).focus(); } };
 
   // ---------- starting from a real company ----------
-  function choices() { const all = companyList(), has = new Set(all.map(c => c.t)); return [...all, ...Object.values(S.C).filter(c => !has.has(c.t))].map(c => ({ t: c.t, name: S.C[c.t]?.name || c.name })).sort((a, z) => a.name.localeCompare(z.name)); }
+  function choices() { const all = companyList(), has = new Set(all.map(c => c.t)); return [...all, ...Object.values(S.C).filter(c => !has.has(c.t))].map(c => ({ t: c.t, w: c.w, name: S.C[c.t]?.name || c.name })).sort((a, z) => a.name.localeCompare(z.name)); }
   let looking = 0;
   const growthOf = (c, ind, tax, price, mk) => E.defaults({ ...c, bu: ind.bu, tax, price }, mk.rf, mk.erp).g1;
   // What lenders charge comes from how easily profit covers the interest. Some companies don't list their interest, and after a loss the rule gives rates no lender charges.
@@ -2568,6 +2645,7 @@ function renderMake(view, ctx) {
   // Reasons to distrust the answer, read from the numbers on the sheets, so each one goes away once it is dealt with.
   function doubts(i) {
     const ps = E.template(i).ps, m = i.ebitda - i.da, out = [];
+    if (i.from?.where && Date.now() - Date.parse(i.from.asof) > 270 * 864e5) out.push(`Its numbers are for the year to ${i.from.asof}. Companies outside the US report in full once a year, so check its website for newer sales and profit.`);
     if (m <= 0) out.push('It made a loss over these twelve months, and this model repeats that every year. Raise the profit margin if you expect it to recover.');
     if (i.capex > 1.5 * i.da && i.capex > 0.02) out.push(`It spends ${i.da > 0 ? `${(i.capex / i.da).toFixed(1)} times as much on new gear as wears out` : 'a lot on new gear'}. This model keeps that up for good, which pulls the answer down. Lower it on the Cash sheet if you expect it to settle.`);
     if (i.ebitda > 0 && i.debt > 8 * i.rev * i.ebitda) out.push('It owes a lot next to its profit. Some of that may belong to a lending business, like a car maker’s loans to buyers, and this kind of DCF doesn’t suit that.');
@@ -2582,6 +2660,8 @@ function renderMake(view, ctx) {
     if (!hit && !/^[A-Za-z][A-Za-z0-9.\-]{0,9}$/.test(raw)) return toast(`I couldn’t find “${raw}”. Try its ticker, or type the numbers yourself.`);
     box.value = ''; load(hit ? hit.t : raw.toUpperCase());
   }
+  // Companies from outside the US don't put a market value on their report, so until there is a price: 12 times yearly profit before wear, the model's usual guess, after paying the debt.
+  const standIn = c => { const e = c.ltm.ebit + c.ltm.da, whole = e > 0 ? 12 * e : 2 * c.ltm.rev; return Math.max(whole - c.debt + c.cash, whole * 0.2); };
   // With no data folder (the page opened as a file), the yearly figures inside the bundle still work.
   const yearly = t => { const c = S.C[t], l = c?.h.at(-1); return c && { ...c, asof: l.end, form: c.src.form, filed: c.src.filed, url: l.url || c.src.url, notes: [], ltm: { rev: l.rev, ebit: l.ebit, da: l.da || 0, capex: l.capex || 0 }, how: 'saved' }; };
   async function load(t) {
@@ -2589,23 +2669,23 @@ function renderMake(view, ctx) {
     let c, price, why; try { c = await findCompany(t).catch(e => { const y = yearly(t); if (y) return y; throw e; }); price = await findPrice(t); why = price?.why; if (why) price = null; } catch (e) { if (n === looking && grid.isConnected) { guide.say('That one didn’t work. Try another company, or type the numbers yourself.', { at: 'left', mood: 'oops' }); toast(e.message === 'missing' || e instanceof TypeError ? 'That lookup didn’t work. Try again, or type the numbers yourself.' : e.message); } return; }
     if (n !== looking || !grid.isConnected) return; if (editing) finish(true);
     // The market value on the 10-K cover stands in for a price only when setting the starting debt share and multiple.
-    const mk = rate(E), own = S.C[t], ind = industry(c.t) || { bu: own?.bu ?? 0.9, wc: 0.093, name: '', asof: 'January 2026' }, tax = Math.round(E.clamp(c.tax ?? 0.21, 0, 0.45) * 1000) / 1000, at = price ? price.price : c.float.v / c.shares, lend = lender(c, mk.rf), g = Math.round(E.clamp(growthOf(c, ind, tax, at, mk), -0.15, 0.45) * 1000) / 1000, d = E.defaults({ ...c, bu: ind.bu, tax, price: at }, mk.rf, mk.erp), m = E.atPrice({ price: at, shares: c.shares, debt: c.debt, cash: c.cash, ebitda: c.ltm.ebit + c.ltm.da, bu: ind.bu, tax }), l = c.ltm, q = (v, n) => Math.round(v * 10 ** n) / 10 ** n, part = (v, hi) => q(E.clamp(v / l.rev, 0, hi), 3), name = own?.name || c.name, auto = { bu: ind.bu, ebitda: q(l.ebit + l.da, 1), own: price?.beta || null, wild: !price?.beta && wild(m.beta), beta: price?.beta || tame(m.beta), dw: q(m.wd, 3), mult: q(m.exitMult, 1), kd: q(lend.kd, 4), lend: lend.why, nwc: q(ind.wc * g / (1 + g), 4), wc: ind.wc, wcOf: ind.wcName || '' };
-    commit({ companyName: `${name} (${c.t})`.slice(0, 60), startYear: Number(c.asof.slice(0, 4)) + 1, rev: q(l.rev, 1), g, ebitda: part(l.ebit + l.da, 0.85), da: part(l.da, 0.25), capex: part(l.capex, 0.35), nwc: auto.nwc, tax, rf: mk.rf, erp: mk.erp, beta: auto.beta, kd: auto.kd, dw: auto.dw, g_tv: q(d.gT, 3), mult: auto.mult, debt: q(c.debt, 1), pref: 0, cash: q(c.cash, 1), shares: q(c.shares, 1), price: price ? q(price.price, 2) : 0, priceAt: price ? { day: price.date, by: 'Finnhub', at: price.at, site: '' } : null, cases: null,
-      from: { t: c.t, name, auto, field: ind.name, fieldOn: ind.asof, erp: mk.erp, erpOn: mk.erpOn, asof: c.asof, form: c.form, filed: c.filed, url: c.url, live: c.how === 'live', why: String(c.why || '').slice(0, 160), rf: mk.rf, on: mk.on, float: c.float.filed, notes: (c.notes || []).slice(0, 2) } });
+    const base = rate(E), land = c.where ? countryRisk(c.where) : null, mk = { ...base, erp: base.erp + (land?.v || 0) }, own = S.C[t], ind = industry(c.t) || { bu: own?.bu ?? 0.9, wc: 0.093, name: '', asof: 'January 2026' }, tax = Math.round(E.clamp(c.tax ?? 0.21, 0, 0.45) * 1000) / 1000, at = price ? price.price : c.float ? c.float.v / c.shares : standIn(c) / c.shares, lend = lender(c, mk.rf), g = Math.round(E.clamp(growthOf(c, ind, tax, at, mk), -0.15, 0.45) * 1000) / 1000, d = E.defaults({ ...c, bu: ind.bu, tax, price: at }, mk.rf, mk.erp), m = E.atPrice({ price: at, shares: c.shares, debt: c.debt, cash: c.cash, ebitda: c.ltm.ebit + c.ltm.da, bu: ind.bu, tax }), l = c.ltm, q = (v, n) => Math.round(v * 10 ** n) / 10 ** n, part = (v, hi) => q(E.clamp(v / l.rev, 0, hi), 3), name = own?.name || c.name, auto = { bu: ind.bu, ebitda: q(l.ebit + l.da, 1), own: price?.beta || null, wild: !price?.beta && wild(m.beta), beta: price?.beta || tame(m.beta), dw: q(m.wd, 3), mult: q(m.exitMult, 1), kd: q(lend.kd, 4), lend: lend.why, nwc: q(ind.wc * g / (1 + g), 4), wc: ind.wc, wcOf: ind.wcName || '' };
+    commit({ companyName: `${name} (${c.t})`.slice(0, 60), startYear: Number(c.asof.slice(0, 4)) + 1, rev: q(l.rev, 1), g, ebitda: part(l.ebit + l.da, 0.85), da: part(l.da, 0.25), capex: part(l.capex, 0.35), nwc: auto.nwc, tax, rf: mk.rf, erp: q(mk.erp, 5), beta: auto.beta, kd: auto.kd, dw: auto.dw, g_tv: q(d.gT, 3), mult: auto.mult, debt: q(c.debt, 1), pref: 0, cash: q(c.cash, 1), shares: q(c.shares, 1), price: price ? q(price.price, 2) : 0, priceAt: price ? { day: price.date, by: 'Finnhub', at: price.at, site: '' } : null, cases: null,
+      from: { t: c.t, name, auto, field: ind.name, fieldOn: ind.asof, erp: mk.erp, erpOn: mk.erpOn, where: c.where || '', cur: c.cur || '', ratio: c.ratio || 1, fx: c.rate || '', land, asof: c.asof, form: c.form, filed: c.filed, url: c.url, live: c.how === 'live', why: String(c.why || '').slice(0, 160), rf: mk.rf, on: mk.on, float: c.float?.filed || '', notes: (c.notes || []).slice(0, 2) } });
     const say = `${name} is loaded: twelve months to ${c.asof}.`;
     const next = { label: 'Next', fn: () => { walk = 1; tour(); } };
     guide.say(price ? `${say} The share price is $${price.price.toFixed(2)}, from ${price.date}. Change anything you disagree with.` : `${say} ${why ? `${why} ` : ''}Only today’s share price is missing.`, { at: 'right', mood: 'happy', actions: price ? [next] : [{ label: 'Add the price', fn: () => find(SHEETS.find(x => x.id === 'worth').rows.find(x => x.k === 'price')) }, next] });
   }
   // Under the sheet: where these numbers came from, and which ones are only starting guesses.
   function origin(f, i) {
-    const p = $('from'); p.hidden = !f; if (!f) return; const key = JSON.stringify([f, i.price, i.priceAt, i.beta, i.nwc, i.kd, i.g, i.ebitda, i.da, i.capex, i.debt, i.cash, i.shares, i.rev, i.tax, i.dw, i.g_tv, i.mult, i.useExit, i.rf, i.erp, i.pref, prices.ready(), session()]); if (p.dataset.now === key) return; p.dataset.now = key; const link = document.createElement('a'); link.textContent = `SEC ${f.form}`; if (/^https:\/\/www\.sec\.gov\//.test(f.url)) link.href = f.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    const p = $('from'); p.hidden = !f; if (!f) return; const key = JSON.stringify([f, i.price, i.priceAt, i.beta, i.nwc, i.kd, i.g, i.ebitda, i.da, i.capex, i.debt, i.cash, i.shares, i.rev, i.tax, i.dw, i.g_tv, i.mult, i.useExit, i.rf, i.erp, i.pref, prices.ready(), session()]); if (p.dataset.now === key) return; p.dataset.now = key; const link = document.createElement('a'); link.textContent = f.form === 'yearly report' ? f.form : `SEC ${f.form}`; if (/^https:\/\/(www\.sec\.gov|filings\.xbrl\.org)\//.test(f.url)) link.href = f.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
     const a = f.auto, w = i.priceAt, make = (tag, cls, ...kids) => { const x = document.createElement(tag); if (cls) x.className = cls; x.append(...kids); return x; }, late = old(i), was = p.querySelector('details')?.open;
     const tell = make('span', late ? 'old' : '', !(i.price > 0) ? 'Share price: not filled in yet.' : !w ? 'Share price: typed by you, with no date.' : `Share price: ${usd(i.price)}${w.by === 'you' ? `, typed by you${w.site ? ` from ${w.site}` : ''} for ${w.day}` : ` from Finnhub, ${w.at ? nyTime(new Date(w.at)) : w.day}`}.${late ? ' The market has traded since, so check it again.' : ''}`);
     const b = make('button', 'link', prices.ready() ? 'Refresh the price' : 'Fill in prices for me'); b.type = 'button'; b.onclick = () => prices.ready() ? freshPrice(true) : askKey(keyed);
     const beta = !a ? 'Beta: a starting guess.' : i.beta !== a.beta ? 'Beta: yours.' : a.own ? 'Beta: measured by Finnhub.' : `Beta: NYU Stern’s average for ${f.field ? `its industry, ${f.field}` : 'the whole market'}, ${f.fieldOn}, plus the effect of its own debt.${a.wild ? ` Check this one: its debt makes the estimate unreliable, so it is held at ${a.beta}. Click it on the Rate sheet and press “Show me where” to look up the real one.` : ''}`;
-    const rows = [`Safe rate: the US Treasury’s 10-year rate, ${(f.rf * 100).toFixed(2)}% on ${f.on}.`, f.erpOn && `Extra for owning stocks: ${(f.erp * 100).toFixed(2)}%, worked out by NYU Stern on ${f.erpOn}.`, beta, f.fieldOn && (a?.kd != null && i.kd !== a.kd ? 'What lenders charge: yours.' : `What lenders charge: the safe rate plus NYU Stern’s January 2026 extra for a company that can cover its interest this well.${a?.lend === 'low' ? ' Check this one: its profit barely covers its interest, or doesn’t, so the rule stops working and the rate is held at a B rating.' : a?.lend === 'none' ? ' Its filing doesn’t give interest as one number, so I estimated it from its debt.' : ''}`), `Debt share and selling price: worked out from ${i.price > 0 || !f.float ? 'the share price' : `the market value in its yearly report filed ${f.float}, until you add a price`}.`, a?.wc == null || i.nwc !== a.nwc ? 'Extra stock: yours.' : `Extra stock: ${a.wcOf ? `companies in ${a.wcOf}` : 'companies outside finance'} keep about ${(a.wc * 100).toFixed(1)}% of sales tied up (NYU Stern, ${f.fieldOn}), applied to the sales it adds each year.`, 'Growth: a starting guess from its past. This one is your call.', ...f.notes.map(n => `Check: ${n}`), 'Anything you change is yours, not the SEC’s.'].filter(Boolean);
+    const rows = [`Safe rate: the US Treasury’s 10-year rate, ${(f.rf * 100).toFixed(2)}% on ${f.on}.`, f.erpOn && `Extra for owning stocks: ${(f.erp * 100).toFixed(2)}%, worked out by NYU Stern on ${f.erpOn}${f.land?.v ? `. That includes ${(f.land.v * 100).toFixed(2)}% for the risk of ${f.land.name}, updated ${f.land.on}` : ''}.`, f.where && !f.land?.name && `NYU Stern has no country risk for ${f.where}, so none is added.`, f.fx && `Dollars: it reports in ${f.cur}. Every amount uses one rate, ${f.fx}, so its growth is its growth in ${f.cur}.`, f.ratio !== 1 && f.ratio && `Shares: one US share stands for ${Number(f.ratio.toFixed(4))} ordinary shares, so the count and the price are both for US shares.`, beta, f.fieldOn && (a?.kd != null && i.kd !== a.kd ? 'What lenders charge: yours.' : `What lenders charge: the safe rate plus NYU Stern’s January 2026 extra for a company that can cover its interest this well.${a?.lend === 'low' ? ' Check this one: its profit barely covers its interest, or doesn’t, so the rule stops working and the rate is held at a B rating.' : a?.lend === 'none' ? ' Its filing doesn’t give interest as one number, so I estimated it from its debt.' : ''}`), `Debt share and selling price: worked out from ${i.price > 0 || (!f.float && !f.where) ? 'the share price' : f.where ? 'a stand-in, 12 times its yearly profit before wear, until you add a price' : `the market value in its yearly report filed ${f.float}, until you add a price`}.`, a?.wc == null || i.nwc !== a.nwc ? 'Extra stock: yours.' : `Extra stock: ${a.wcOf ? `companies in ${a.wcOf}` : 'companies outside finance'} keep about ${(a.wc * 100).toFixed(1)}% of sales tied up (NYU Stern, ${f.fieldOn}), applied to the sales it adds each year.`, 'Growth: a starting guess from its past. This one is your call.', ...f.notes.map(n => `Check: ${n}`), 'Anything you change is yours, not the SEC’s.'].filter(Boolean);
     const warn = doubts(i), more = make('details', '', make('summary', '', 'Where the other numbers come from'), make('ul', '', ...rows.map(r => make('li', '', r)))); more.open = !!was;
-    p.replaceChildren(make('p', '', `${f.name}: twelve months to ${f.asof}, from its `, link, ` filed ${f.filed}${f.live ? ', looked up just now' : f.why ? ` (saved copy, because the live lookup failed: ${f.why.replace(/\.$/, '')})` : ''}. `, tell, ' ', ...(f.t ? [b] : [])), ...(warn.length ? [make('div', 'doubt', make('p', '', 'Before you trust this answer:'), make('ul', '', ...warn.map(w => make('li', '', w))))] : []), more);
+    p.replaceChildren(make('p', '', `${f.name}: twelve months to ${f.asof}, from its `, link, ` filed ${f.filed}${f.live ? ', looked up just now' : f.why ? ` (saved copy, because the live lookup failed: ${f.why.replace(/\.$/, '')})` : ''}. `, tell, ' ', ...(f.t && !homeOf(f.t) ? [b] : [])), ...(warn.length ? [make('div', 'doubt', make('p', '', 'Before you trust this answer:'), make('ul', '', ...warn.map(w => make('li', '', w))))] : []), more);
   }
   function exportNow(kind) {
     const [i, r, s] = calc(), k = runCases(i, E), more = k && { cases: k.list, target: k.target, up: k.up, bars: fieldBars(i, E) };
@@ -2902,6 +2982,7 @@ return { levelOf, dayNumber, questionsFor, questionOfDay, score, renderDaily };
 
 
 
+
 const view = document.getElementById('view'), canvas = document.getElementById('stage'), toastEl = document.getElementById('toast'), back = document.getElementById('back'), loader = document.getElementById('loader');
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const store = {
@@ -2930,6 +3011,7 @@ const DESK = [['make', 'Make a DCF'], ['learn', 'Learn a DCF'], ['master', 'Mast
 const dailyLine = () => { const d = store.get('daily', {}); return d.last !== dayNumber() ? 'Today’s 60-second call' : d.streak > 1 ? `Played today, ${d.streak} days in a row` : 'Played today, back tomorrow'; };
 function renderDesk() {
   view.innerHTML = `<h1 class="sr">DCFella</h1><ul class="shelf">${DESK.map(([k, t]) => `<li><a href="#${k}" data-k="${k}">${t}</a><div data-folder-slot="${k}">${scene ? '' : `<a class="flat" href="#${k}" tabindex="-1" aria-hidden="true" style="--c:${k === 'make' ? COLORS.green : k === 'learn' ? speedColor() : COLORS.ink}"></a>`}</div></li>`).join('')}</ul><a class="daily-slip" href="#daily">${markSvg('currentColor', '#FFFDF8')}<span>${dailyLine()}</span></a>`;
+  view.querySelector('.daily-slip').before(quoteLine());
   const links = [...view.querySelectorAll('a[data-k]')], mark = i => { view.firstElementChild.nextElementSibling.dataset.hot = i >= 0 ? '1' : ''; links.forEach((a, j) => a.classList.toggle('on', i === j)); };
   links.forEach((a, i) => {
     const on = () => { scene?.setHover(i); mark(i); }, off = () => { scene?.setHover(-1); mark(-1); };

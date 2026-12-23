@@ -4,6 +4,7 @@ import * as E from './engine.js';
 import { exportTemplatePdf } from './pdf-export.js';
 import { COLORS, hasWebGL, markSvg } from './kit.js';
 import { createScene } from './scene.js';
+import { quoteLine } from './quotes.js';
 import { createGuide } from './guide.js';
 import { renderLearn, SPEEDS } from './learn.js';
 import { renderMake, DEFAULT_MAKE_INPUTS } from './make.js';
@@ -39,6 +40,7 @@ const DESK = [['make', 'Make a DCF'], ['learn', 'Learn a DCF'], ['master', 'Mast
 const dailyLine = () => { const d = store.get('daily', {}); return d.last !== dayNumber() ? 'Today’s 60-second call' : d.streak > 1 ? `Played today, ${d.streak} days in a row` : 'Played today, back tomorrow'; };
 function renderDesk() {
   view.innerHTML = `<h1 class="sr">DCFella</h1><ul class="shelf">${DESK.map(([k, t]) => `<li><a href="#${k}" data-k="${k}">${t}</a><div data-folder-slot="${k}">${scene ? '' : `<a class="flat" href="#${k}" tabindex="-1" aria-hidden="true" style="--c:${k === 'make' ? COLORS.green : k === 'learn' ? speedColor() : COLORS.ink}"></a>`}</div></li>`).join('')}</ul><a class="daily-slip" href="#daily">${markSvg('currentColor', '#FFFDF8')}<span>${dailyLine()}</span></a>`;
+  view.querySelector('.daily-slip').before(quoteLine());
   const links = [...view.querySelectorAll('a[data-k]')], mark = i => { view.firstElementChild.nextElementSibling.dataset.hot = i >= 0 ? '1' : ''; links.forEach((a, j) => a.classList.toggle('on', i === j)); };
   links.forEach((a, i) => {
     const on = () => { scene?.setHover(i); mark(i); }, off = () => { scene?.setHover(-1); mark(-1); };

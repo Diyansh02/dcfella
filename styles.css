@@ -301,3 +301,7 @@ textarea { width: 100%; border: 1.5px solid var(--line-2); border-radius: 8px; b
 .from .link { white-space: nowrap; } .from .old { color: var(--bad); font-weight: 500; }
 .from p { margin: 0; } .from details { font-size: 16px; line-height: 1.45; } .from summary { padding: 6px 0; font-weight: 500; } .from ul { margin: 2px 0 0; padding-left: 20px; display: grid; gap: 4px; max-width: 90ch; }
 .from .doubt { margin: 10px 0; font-size: 16px; line-height: 1.45; } .from .doubt p { font-weight: 600; }
+/* the quote under the folders: the folders give up just enough room for it */
+[data-view='hub'] main { height: 100dvh; display: flex; flex-direction: column; } [data-view='hub'] .shelf { flex: 1; height: auto; min-height: 0; padding-bottom: 10px; }
+.quote { flex: none; width: min(760px, 100% - 40px); margin: 0 auto 78px; text-align: center; color: var(--ink-3); text-wrap: balance; transition: opacity 260ms ease; } .quote blockquote { margin: 0; font-size: 15px; line-height: 1.4; } .quote figcaption { margin-top: 3px; font-size: 13px; line-height: 1.35; } body.opening .quote { opacity: 0; }
+@media (max-width: 720px) { .quote { width: calc(100% - 28px); margin-bottom: 72px; } .quote blockquote { font-size: 13px; line-height: 1.32; } .quote figcaption { margin-top: 2px; font-size: 12px; line-height: 1.3; } [data-view='hub'] .shelf { padding-bottom: 6px; } }

@@ -12,6 +12,7 @@ Learn what a business is worth, then work it out yourself. DCFella teaches the d
 
 ## Where the numbers come from
 - **Company figures in Make:** the latest twelve months for about 600 US companies, from [SEC EDGAR](https://www.sec.gov/edgar). They are a saved copy with its dates shown under the sheet and a link to the filing. The Mac app can look them up live.
+- **Companies from other countries:** Their yearly reports to the SEC (forms 20-F and 40-F), read by `npm run world`. They report in full once a year, so their figures are for the last full year. Amounts are turned into dollars at one dated rate from the [European Central Bank](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html), or the [Federal Reserve](https://www.federalreserve.gov/releases/h10/current/) for Taiwan. Large European companies that don't report to the SEC, such as Engie and Heineken, come from the yearly reports the law makes them publish as data, collected by XBRL International at [filings.xbrl.org](https://filings.xbrl.org). Germany isn't in that collection. Some companies elsewhere, such as Samsung and Nestlé, publish no free data, so you type those in. Where one US share stands for several ordinary shares, the count is in US shares. The discount rate adds NYU Stern's extra return for the risk of the company's country.
 - **10-year Treasury rate:** the [US Treasury](https://home.treasury.gov/), collected with the company figures.
 - **Learn, Master and the daily call:** yearly reports of 53 of those companies, a fixed set so the lessons don't shift.
 - **Equity risk premium, beta, credit spread and working capital:** from [Aswath Damodaran's free data](https://pages.stern.nyu.edu/~adamodar/New_Home_Page/home.htm) at NYU Stern. The premium is his newest monthly figure. Beta is his yearly average for the company's industry before debt, adjusted for the company's own debt. Working capital is his yearly average for the industry, applied to the sales a company adds. Lenders and insurers use the market average. Where these rules break down, such as after a loss, the number is held in a sensible range and the page says so. With a Finnhub key, the company's own measured beta is used instead.
@@ -55,6 +56,7 @@ There is nothing to install. With Node 21.2 or newer:
 | `npm run build` | Rebuilds `app.bundle.js`. Run it after changing any `.js` or data file. |
 | `npm test` | Checks the maths, recalculates every Excel formula, and checks the collected data. |
 | `SEC_CONTACT=you@example.com npm run data -- 600` | Collects the SEC, Treasury and NYU Stern figures again. SEC asks for a contact email. |
+| `SEC_CONTACT=you@example.com npm run world -- 720` | Collects companies from other countries and the exchange rates. Run it after the line above. The European site is slow, so each run spends at most 20 minutes there and the next run carries on from that point. Reports already read are not fetched again. |
 | `npm run mac` | Builds the Mac app. |
 
 A GitHub Action can collect the data every weekday. It stays off until the repository has a secret named `SEC_CONTACT`.

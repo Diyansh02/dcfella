@@ -7,6 +7,7 @@
     "build": "node scripts/build.mjs",
     "test:math": "node scripts/verify-math.mjs",
     "data": "node scripts/refresh.mjs",
+    "world": "node scripts/world.mjs",
     "test": "node scripts/verify-math.mjs && node scripts/verify-data.mjs",
     "mac": "./mac/build.sh"
   },
