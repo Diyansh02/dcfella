@@ -1,0 +1,12 @@
+{
+  "name": "dcfella",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test:math": "node scripts/verify-math.mjs",
+    "data": "node scripts/fetch-float.mjs",
+    "test": "node scripts/verify-math.mjs"
+  }
+}

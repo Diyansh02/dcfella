@@ -1,0 +1,282 @@
+// Make a DCF: a small spreadsheet, opened one sheet at a time, with a picture that moves as you type.
+import { esc, pct, big, draw } from './viz.js';
+import { cloneCases, runCases, fieldBars, setChance, solve, CASES, CASE_NAMES } from './cases.js';
+import { fileBase } from './pdf-export.js';
+import { exportXlsx } from './xlsx.js';
+
+export const DEFAULT_MAKE_INPUTS = {
+  companyName: 'Sample Corp', startYear: 2025, rev: 17738.0, g: 0.08, ebitda: 0.25, da: 0.04, capex: 0.05, nwc: 0.01, tax: 0.21,
+  rf: 0.0498, erp: 0.045, beta: 1.05, kd: 0.058, dw: 0.15, g_tv: 0.025, mult: 12.0, debt: 4500.0, pref: 0.0, cash: 2200.0, shares: 500.0, price: 68.0, useExit: false, cases: null,
+};
+
+const num = (v, d = 1) => !isFinite(v) ? 'N/A' : v < 0 ? `(${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })})` : v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+const usd0 = v => (v < 0 ? '-$' : '$') + Math.abs(Math.round(v)).toLocaleString('en-US');
+const usd = v => !isFinite(v) ? 'N/A' : (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const FMT = { m: v => num(v), p: v => isFinite(v) ? (v * 100).toFixed(1) + '%' : 'N/A', p0: v => isFinite(v) ? Math.round(v * 100) + '%' : 'N/A', p2: v => isFinite(v) ? (v * 100).toFixed(2) + '%' : 'N/A', x: v => num(v, 2), t: v => num(v) + '×', y: v => String(v), s: v => v, d: usd, f: v => isFinite(v) ? v.toFixed(3) : 'N/A' };
+
+// kind: in (typed), calc (one result), row (one result per year), pick, toggle. from: the rows a formula reads.
+const I = (k, label, f, lo, hi, step, hint) => ({ k, kind: 'in', label, f, lo, hi, step, hint });
+const R = (k, label, get, words, from, o = {}) => ({ k, kind: 'row', label, get, words, from, f: 'm', ...o });
+const K = (k, label, get, words, from, o = {}) => ({ k, kind: 'calc', label, get, words, from, f: 'm', ...o });
+const yr = k => r => r.rows.map(x => x[k]);
+
+export const SHEETS = [
+  { id: 'sales', name: 'Sales', rows: [
+    { k: 'pick', kind: 'pick', label: 'Start from a real company', hint: 'Fills every sheet from its latest yearly report.' },
+    { k: 'companyName', kind: 'in', label: 'Company', f: 's', hint: 'The name that goes on your PDF.' },
+    I('startYear', 'First year to guess', 'y', 1990, 2100, 1, 'The first of your five years.'),
+    I('rev', 'Sales last year ($M)', 'm', 0, 5e6, 100, 'In millions of dollars. Type 500 for $500 million.'),
+    I('g', 'Growth each year', 'p', -0.5, 1, 0.005, 'Type 8 for 8%.'),
+    R('R', 'Sales', yr('R'), 'Last year’s sales, grown by the growth rate, again and again.', ['rev', 'g'], { strong: 1 }),
+  ],
+    head: (i, r) => `Sales reach ${big(r.rows[4].R)} by ${r.rows[4].year}.`,
+    pic: (i, r) => ({ type: 'columns', label: 'Sales by year', items: [{ label: 'Last year', v: i.rev, text: big(i.rev), tone: 'soft' }, ...r.rows.map(x => ({ label: String(x.year), v: x.R, text: big(x.R) }))] }),
+    walk: [['pick', 'left', 'Pick a real company, or keep the sample one. We’ll build it together.'], ['rev', 'bottom', 'Everything starts with last year’s sales. Blue numbers are yours to change.'], ['g', 'left', 'How fast could sales grow? Drag the slider and watch the chart.'], ['R', 'right', 'This row fills itself in. Click a black number to see where it came from.']] },
+  { id: 'profit', name: 'Profit', rows: [
+    I('ebitda', 'Profit margin before wear', 'p', -0.5, 0.95, 0.005, 'What is left from each dollar of sales after running costs. Called EBITDA margin.'),
+    I('da', 'Wear on machines', 'p', 0, 0.5, 0.0025, 'As a part of sales. Called D&A.'),
+    I('tax', 'Tax rate', 'p', 0, 0.6, 0.005, 'The slice of profit that goes to tax.'),
+    R('ebitdaR', 'Profit before wear', yr('ebitda'), 'Sales × profit margin.', ['ebitda']),
+    R('daR', 'Less wear', r => r.rows.map(x => -x.da), 'Sales × wear.', ['da']),
+    R('taxes', 'Less tax', r => r.rows.map(x => -x.taxes), '(Profit before wear − wear) × tax rate.', ['ebitdaR', 'daR', 'tax']),
+    R('nopat', 'Profit after tax', yr('nopat'), 'Profit before wear − wear − tax. Called NOPAT.', ['ebitdaR', 'daR', 'taxes'], { strong: 1 }),
+  ],
+    head: (i, r) => { const x = r.rows[0]; return `From each $1 of sales, ${Math.round(x.nopat / x.R * 100) || 0} cents is profit after tax.`; },
+    pic: (i, r) => { const x = r.rows[0]; return { type: 'slices', label: `Where ${x.year} sales go`, items: [{ label: 'Running costs', v: x.R - x.ebitda, text: pct(1 - x.ebitdaM, 1), tone: 'faint' }, { label: 'Wear', v: x.da, text: pct(x.da / x.R, 1), tone: 'soft' }, { label: 'Tax', v: x.taxes, text: pct(x.taxes / x.R, 1), tone: 'out' }, { label: 'Profit after tax', v: x.nopat, text: pct(x.nopat / x.R, 1), tone: 'main' }] }; },
+    walk: [['ebitda', 'left', 'Out of every dollar of sales, how much is left after running costs?'], ['tax', 'bottom', 'Then machines wear out, and tax takes a slice.'], ['nopat', 'right', 'Here’s profit after tax. The bar shows where each dollar went.']] },
+  { id: 'cash', name: 'Cash', rows: [
+    I('capex', 'New gear', 'p', 0, 0.6, 0.0025, 'As a part of sales. Called CapEx.'),
+    I('nwc', 'Extra stock on the shelf', 'p', -0.2, 0.3, 0.0025, 'As a part of sales. Called change in NWC.'),
+    R('nopat', 'Profit after tax', yr('nopat'), 'Carried over from the Profit sheet.', []),
+    R('daB', 'Add back wear', yr('da'), 'No cash left the box for it, so it comes back.', []),
+    R('capexR', 'Less new gear', r => r.rows.map(x => -x.capex), 'Sales × new gear.', ['capex']),
+    R('nwcR', 'Less extra stock', r => r.rows.map(x => -x.dnwc), 'Sales × extra stock.', ['nwc']),
+    R('fcf', 'Free cash flow', yr('fcf'), 'Profit after tax + wear − new gear − extra stock.', ['nopat', 'daB', 'capexR', 'nwcR'], { strong: 1 }),
+  ],
+    head: (i, r, c) => `In ${r.rows[c].year}, ${big(r.rows[c].fcf)} is free to take home.`,
+    pic: (i, r, c) => { const x = r.rows[c]; return { type: 'steps', label: `Free cash flow in ${x.year}`, items: [{ label: 'After tax', v: x.nopat, text: big(x.nopat), total: 1 }, { label: 'Wear', v: x.da, text: big(x.da) }, { label: 'Gear', v: -x.capex, text: big(-x.capex) }, { label: 'Stock', v: -x.dnwc, text: big(-x.dnwc) }, { label: 'Free cash', v: x.fcf, text: big(x.fcf), total: 1, tone: x.fcf < 0 ? 'bad' : 'good' }] }; },
+    walk: [['capex', 'left', 'Growing costs money. How much goes into new gear?'], ['nwc', 'bottom', 'And how much gets stuck on the shelf?'], ['fcf', 'right', 'Free cash flow. Click a different year and the chart follows you.']] },
+  { id: 'rate', name: 'Rate', rows: [
+    I('rf', 'Safe rate', 'p2', 0, 0.2, 0.0005, 'What a US government bond pays.'),
+    I('erp', 'Extra for owning stocks', 'p2', 0, 0.2, 0.0005, 'What people want on top of the safe rate. Called the equity risk premium.'),
+    I('beta', 'How bumpy this stock is', 'x', 0, 4, 0.05, '1 moves with the market. 2 moves twice as much. Called beta.'),
+    I('kd', 'What lenders charge', 'p2', 0, 0.3, 0.0005, 'The interest rate on its debt.'),
+    I('dw', 'Part paid for by lenders', 'p', 0, 1, 0.005, 'The rest was paid for by the owners.'),
+    K('ke', 'What owners want', r => r.ke, 'Safe rate + bumpiness × extra for stocks. Called cost of equity.', ['rf', 'erp', 'beta'], { f: 'p2' }),
+    K('wacc', 'Discount rate', r => r.wacc, 'Owners’ rate and lenders’ rate (after tax), mixed by size. Called WACC.', ['ke', 'kd', 'dw'], { f: 'p2', strong: 1 }),
+  ],
+    head: (i, r) => `We shrink future money by ${pct(r.wacc, 2)} a year.`,
+    pic: (i, r) => ({ type: 'columns', label: 'What $1 is worth today, by year', items: [1, 2, 3, 4, 5].map(t => ({ label: `In ${t} yr`, v: 1 / (1 + r.wacc) ** t, ghost: 1, text: '$' + (1 / (1 + r.wacc) ** t).toFixed(2) })) }),
+    walk: [['rf', 'left', 'How much should we shrink future money? Start with the safest rate there is.'], ['beta', 'bottom', 'Then add for risk. A bumpier company gets a higher rate.'], ['wacc', 'right', 'This is the rate we’ll use. See how a dollar fades with time.']] },
+  { id: 'later', name: 'Later', rows: [
+    I('g_tv', 'Growth forever', 'p', -0.05, 0.08, 0.0025, 'Keep it small: 2% to 3% is common.'),
+    I('mult', 'Or: selling price in year 5', 't', 0, 60, 0.5, 'As a number of times that year’s profit before wear. Called an exit multiple.'),
+    { k: 'useExit', kind: 'toggle', label: 'Which one to use', hint: 'Growth forever is the usual choice.' },
+    R('pv', 'Yearly cash, worth today', r => r.pvs, 'Each year’s free cash flow, shrunk by the discount rate from the middle of the year.', []),
+    K('pvtv', 'Every year after, worth today', (r, i) => i.useExit ? r.pvTV_E : r.pvTV_G, 'All the years after the fifth, as one number, shrunk back to today.', ['g_tv', 'mult', 'useExit']),
+    K('ev', 'Worth of the whole company', r => r.ev, 'The five years + every year after. Called enterprise value.', ['pv', 'pvtv'], { strong: 1 }),
+  ],
+    head: (i, r) => isFinite(r.ev) ? `The whole company is worth ${big(r.ev)}.` : 'Growth forever has to be lower than the discount rate.',
+    pic: (i, r) => ({ type: 'slices', label: 'Where the worth comes from', items: [{ label: 'First five years', v: r.sumPv, text: big(r.sumPv), tone: 'soft' }, { label: 'Every year after', v: i.useExit ? r.pvTV_E : r.pvTV_G, text: big(i.useExit ? r.pvTV_E : r.pvTV_G), tone: 'main' }] }),
+    walk: [['g_tv', 'left', 'The company goes on after year five. How fast could it grow forever?'], ['pv', 'bottom', 'These are your five years, shrunk to today.'], ['ev', 'right', 'Add both parts and you have the whole company.']] },
+  { id: 'worth', name: 'Worth', rows: [
+    I('debt', 'Debt ($M)', 'm', 0, 5e6, 100, 'What it owes. Lenders get paid first.'),
+    I('pref', 'Preferred stock ($M)', 'm', 0, 1e6, 10, 'A special kind of share that is paid before the others. Often zero.'),
+    I('cash', 'Cash ($M)', 'm', 0, 5e6, 100, 'Money already in the bank.'),
+    I('shares', 'Number of shares (M)', 'm', 0, 1e6, 1, 'In millions.'),
+    I('price', 'Price today ($)', 'd', 0, 1e6, 1, 'What one share sells for right now.'),
+    K('eq', 'Owners’ part', r => r.eq, 'Whole company − debt − preferred stock + cash. Called equity value.', ['debt', 'pref', 'cash']),
+    K('ps', 'Worth of one share', r => r.ps, 'Owners’ part ÷ number of shares.', ['eq', 'shares'], { f: 'd', strong: 1 }),
+  ],
+    head: (i, r) => i.shares > 0 && isFinite(r.ps) ? (i.price > 0 ? `One share is worth ${usd(r.ps)}, which is ${Math.abs(r.up * 100).toFixed(1)}% ${r.up >= 0 ? 'above' : 'below'} its price.` : `One share is worth ${usd(r.ps)}.`) : 'Add the number of shares to see what one is worth.',
+    pic: (i, r) => ({ type: 'steps', label: 'From the whole company to the owners’ part', items: [{ label: 'Company', v: r.ev, text: big(r.ev), total: 1 }, { label: i.pref ? 'Debt, pref.' : 'Debt', v: -i.debt - i.pref, text: big(-i.debt - i.pref) }, { label: 'Cash', v: i.cash, text: big(i.cash) }, { label: 'Owners', v: r.eq, text: big(r.eq), total: 1, tone: r.eq < 0 ? 'bad' : 'good' }] }),
+    walk: [['debt', 'left', 'Pay back what’s owed, then count the cash.'], ['shares', 'bottom', 'Cut what’s left into shares.'], ['ps', 'right', 'There’s your answer. Now let’s find out how much to trust it.']] },
+  { id: 'whatif', name: 'What if', rows: [],
+    pic: (i, r, c, s) => ({ type: 'columns', label: 'One share at each discount rate. For learning, not investment advice.', items: s.rows.map((w, n) => ({ label: pct(w, 1), v: s.grid[n][2], text: isFinite(s.grid[n][2]) ? usd0(s.grid[n][2]) : 'N/A', tone: n === 2 ? 'good' : '' })) }),
+    head: (i, r, c, s) => { const v = s.grid.flat().filter(isFinite); return v.length ? `One share could be worth ${usd(Math.min(...v))} to ${usd(Math.max(...v))}.` : 'Check the Later and Worth sheets first.'; },
+    walk: [[null, 'left', 'Every guess can miss, so here are 25 answers. Yours is in the middle.'], [null, 'right', 'Shaded boxes beat today’s price. One thing left: a bad year and a great one.']] },
+  { id: 'cases', name: 'Cases', rows: [], head: (i, r, c, s, E) => { const k = runCases(i, E); return !k ? 'One model, three futures: a bad one, a fair one and a great one.' : isFinite(k.target) ? `Weighing all three, one share is worth ${usd(k.target)}${isFinite(k.up) ? `, ${Math.abs(k.up * 100).toFixed(1)}% ${k.up >= 0 ? 'above' : 'below'} its price` : ''}.` : 'One case has no answer yet. Check its growth forever and the number of shares.'; },
+    pic: (i, r, c, s, E) => { const k = runCases(i, E), t = k && isFinite(k.target) ? [{ v: k.target, label: `Weighted ${usd(k.target)}`, low: 1 }] : []; return { type: 'range', label: 'How wide the answer gets. For learning, not investment advice.', items: fieldBars(i, E).map(b => ({ ...b, text: `${usd0(b.lo)} to ${usd0(b.hi)}`, main: b.id === 'cases' })), lines: [...(i.price > 0 ? [{ v: i.price, label: `Today ${usd(i.price)}` }] : []), ...t] }; },
+    walk: [['c_g', 'left', 'Three copies of your model. Blue numbers in Bear and Bull are yours to push around.'], ['chance', 'left', 'How likely is each one? The three always add up to 100%.'], ['target', 'right', 'Each answer times its chance gives one price. The bars show how sure we are.']] },
+];
+
+// The guesses that differ from case to case. Everything else is shared with the other sheets.
+const from = (k, label) => { const q = SHEETS.flatMap(s => s.rows).find(x => x.k === k); return { ...q, k: 'c_' + k, key: k, kind: 'case', label: label || q.label }; };
+const caseRows = i => [from('g'), from('ebitda'), from('beta'), i.useExit ? from('mult', 'Selling price in year 5') : from('g_tv'),
+  { k: 'chance', kind: 'chance', label: 'Chance it happens', f: 'p0', lo: 0, hi: 1, step: 0.05, hint: 'Change one and the others move, so they always add up to 100%.' },
+  { k: 'c_ps', kind: 'caseout', label: 'Worth of one share', f: 'd', words: 'The whole model, run again with the numbers in this column.', from: ['c_g', 'c_ebitda', 'c_beta', 'c_g_tv', 'c_mult'] },
+  { k: 'target', kind: 'target', label: 'Weighted price', f: 'd', words: 'Each worth × its chance, added up. Analysts call it a price target.', from: ['c_ps', 'chance'], strong: 1 }];
+
+// Accepts 1,200  $45  8%  (300)  and small sums such as =17000*1.08
+export function parseCell(raw, f) {
+  let t = String(raw).trim().replace(/^=/, '').replace(/[$,\s×]/g, ''); if (!t) return NaN;
+  const neg = /^\(([\d.]+)\)$/.exec(t); if (neg) t = '-' + neg[1];
+  let i = 0;
+  const expr = () => { let v = term(); while (t[i] === '+' || t[i] === '-') v = t[i++] === '+' ? v + term() : v - term(); return v; };
+  const term = () => { let v = unit(); while (t[i] === '*' || t[i] === '/') v = t[i++] === '*' ? v * unit() : v / unit(); return v; };
+  const unit = () => { if (t[i] === '-') { i++; return -unit(); } if (t[i] === '(') { i++; const v = expr(); if (t[i++] !== ')') return NaN; return v; } const m = /^\d*\.?\d+|^\d+\.?/.exec(t.slice(i)); if (!m) return NaN; i += m[0].length; let v = Number(m[0]); if (t[i] === '%') { i++; } return v; };
+  const v = expr(); if (i !== t.length) return NaN;
+  return f[0] === 'p' ? v / 100 : v;
+}
+
+let sheet = 0;
+export function renderMake(view, ctx) {
+  ctx.cleanup();
+  const { S, E, guide, store, toast, exportTemplatePdf, getMake, saveMake } = ctx;
+  const seen = new Set(store.get('makeSeen', [0])); let sel = null, col = 0, editing = false, walk = 0; const undo = [];
+  const sh = () => SHEETS[sheet], three = () => sh().id === 'cases', rowsNow = () => three() ? caseRows(getMake()) : sh().rows, rowOf = k => rowsNow().find(r => r.k === k), L = 'ABCDEFG';
+  view.innerHTML = `<div class="make" data-guide-frame>
+    <header class="top"><h1 class="title" tabindex="-1">Make a DCF</h1><p class="reads" id="reads" role="status"></p>
+      <div class="takes"><button type="button" class="btn" data-out="pdf">Export PDF</button><button type="button" class="btn quiet" data-out="xlsx">Export Excel</button></div></header>
+    <div class="bench">
+      <section class="book" aria-label="Spreadsheet"><div class="fx"><output id="ref"></output><p id="fx"></p><input type="range" id="nudge" aria-label="Change this number" hidden></div><div class="gridwrap" id="grid"></div>
+        <div class="sheets" role="tablist" aria-label="Sheets">${SHEETS.map((s, i) => `<button type="button" role="tab" id="sheet-${i}" data-s="${i}">${s.name}</button>`).join('')}</div></section>
+      <figure class="pic" data-guide-side><div id="pic"></div><figcaption id="cap"></figcaption></figure>
+    </div></div>`;
+  const $ = id => view.querySelector('#' + id), grid = $('grid'), fx = $('fx'), nudge = $('nudge');
+  const calc = () => { const i = getMake(); return [i, solve(i, E), E.templateSensitivity(i)]; };
+  // one cell, one number: which one it reads, and what changes when it is typed over
+  const valOf = (w, c, i) => w.kind === 'case' ? (c === 1 ? i : i.cases[CASES[c]])[w.key] : w.kind === 'chance' ? i.cases.p[c] : i[w.k];
+  const patchOf = (w, c, v, i) => w.kind === 'case' ? (c === 1 ? { [w.key]: v } : { cases: { ...i.cases, [CASES[c]]: { ...i.cases[CASES[c]], [w.key]: v } } }) : w.kind === 'chance' ? { cases: { ...i.cases, p: setChance(i.cases.p, c, v) } } : { [w.k]: v };
+  const shape = i => three() ? `${!!i.cases}${i.useExit}` : '';
+
+  function commit(patch, remember = true) { if (remember) { undo.push(getMake()); if (undo.length > 60) undo.shift(); } saveMake({ ...getMake(), ...patch }); refresh(); }
+
+  function build() {
+    sel = null; grid.dataset.shape = shape(getMake());
+    const s = sh(), hasYears = s.rows.some(r => r.kind === 'row'); seen.add(sheet); store.set('makeSeen', [...seen]);
+    view.querySelectorAll('.sheets button').forEach((b, i) => { b.setAttribute('aria-selected', i === sheet); b.tabIndex = i === sheet ? 0 : -1; b.classList.toggle('new', !seen.has(i)); });
+    view.querySelector('.bench').classList.toggle('last', !s.rows.length);
+    view.querySelector('.fx').hidden = s.id === 'whatif' || (three() && !getMake().cases);
+    if (s.id === 'whatif') { grid.innerHTML = '<div id="sens"></div>'; return; }
+    if (three()) return buildCases();
+    const cols = hasYears ? 7 : 3;
+    grid.innerHTML = `<table class="xl${hasYears ? '' : ' few'}" role="grid" aria-label="${s.name}"><colgroup><col class="c0"><col class="ca"><col class="cb">${hasYears ? '<col class="cy">'.repeat(5) : '<col class="cn">'}</colgroup>
+      <thead><tr><th></th>${[...L].slice(0, cols).map(c => `<th scope="col">${c}</th>`).join('')}</tr></thead>
+      <tbody>${hasYears ? '<tr class="yr"><th scope="row">1</th><td></td><td></td>' + '<td data-y></td>'.repeat(5) + '</tr>' : ''}${s.rows.map((r, n) => {
+        const no = n + (hasYears ? 2 : 1), cell = (c, cls, inner = '') => `<td role="gridcell" tabindex="-1" data-k="${r.k}" data-c="${c}" data-ref="${L[c + 1]}${no}" class="${cls}">${inner}</td>`;
+        const b = r.kind === 'in' ? cell(0, 'in' + (r.f === 's' ? ' txt' : '')) : r.kind === 'pick' ? cell(0, 'in pk', `<select aria-label="Start from a real company"><option value="">Choose</option>${Object.values(S.C).sort((a, z) => a.name.localeCompare(z.name)).map(c => `<option value="${c.t}">${esc(c.name)}</option>`).join('')}</select>`) : r.kind === 'toggle' ? cell(0, 'in pk', '<select aria-label="Which one to use"><option value="0">Growth</option><option value="1">Selling price</option></select>') : r.kind === 'calc' ? cell(0, 'out') : '<td></td>';
+        const rest = hasYears ? (r.kind === 'row' ? [1, 2, 3, 4, 5].map(c => cell(c, 'out')).join('') : `<td class="hint" colspan="5">${esc(r.hint || '')}</td>`) : `<td class="hint">${esc(r.hint || r.words || '')}</td>`;
+        return `<tr data-row="${r.k}" class="${r.strong ? 'strong' : ''}"><th scope="row">${no}</th><td class="lb">${esc(r.label)}</td>${b}${rest}</tr>`;
+      }).join('')}</tbody></table>`;
+    sel = null; const f = s.rows.find(r => r.kind !== 'pick') || s.rows[0]; select(grid.querySelector(`td[data-k="${f.k}"]`), false);
+  }
+
+  function buildCases() {
+    const i = getMake(), rows = caseRows(i), on = !!i.cases;
+    const cell = (w, no, c, cls) => `<td role="gridcell" tabindex="-1" data-k="${w.k}" data-c="${c}" data-ref="${L[c + 1]}${no}" class="${cls}"></td>`;
+    const some = on ? rows : rows.filter(w => w.kind === 'case' || w.k === 'c_ps');
+    grid.innerHTML = `<table class="xl three" role="grid" aria-label="Cases"><colgroup><col class="c0"><col class="ca"><col><col><col></colgroup>
+      <thead><tr><th></th>${[...L].slice(0, 4).map(c => `<th scope="col">${c}</th>`).join('')}</tr></thead>
+      <tbody><tr class="yr"><th scope="row">1</th><td></td>${on ? CASE_NAMES.map(c => `<td>${c}</td>`).join('') : '<td>Your model</td><td colspan="2"></td>'}</tr>${some.map((w, n) => `<tr data-row="${w.k}" class="${w.strong ? 'strong' : ''}"><th scope="row">${n + 2}</th><td class="lb">${esc(w.label)}</td>${w.kind === 'target' ? `<td role="gridcell" tabindex="-1" colspan="3" data-k="target" data-c="0" data-ref="B${n + 2}" class="out"></td>` : on ? [0, 1, 2].map(c => cell(w, n + 2, c, w.kind === 'caseout' ? 'out' : 'in')).join('') : `<td class="still" data-still="${w.key || 'ps'}"></td>` + (n ? '' : `<td class="clone" colspan="2" rowspan="${some.length}"><button type="button" class="btn" id="clone">Make three cases</button></td>`)}</tr>`).join('')}</tbody></table>`;
+    if (on) select(grid.querySelector('td[data-k="c_g"][data-c="0"]'), false); else $('clone').onclick = clone;
+  }
+  function clone() { commit({ cases: cloneCases(getMake()) }); walk = 0; tour('happy'); }
+
+  function refresh() {
+    const [i, r, sens] = calc(), s = sh();
+    if (!editing && grid.dataset.shape !== shape(i)) { build(); if (!i.cases) refresh(); return; }
+    $('reads').textContent = s.head(i, r, col, sens, E);
+    grid.querySelectorAll('[data-y]').forEach((c, n) => { c.textContent = r.rows[n].year; });
+    if (three()) grid.querySelectorAll('[data-still]').forEach(t => { const k = t.dataset.still; t.textContent = k === 'ps' ? usd(r.ps) : FMT[rowOf('c_' + k).f](i[k]); });
+    const k3 = three() && runCases(i, E);
+    if (!three() || k3) rowsNow().forEach(w => {
+      const tds = grid.querySelectorAll(`td[data-k="${w.k}"]`);
+      if (w.kind === 'in') { if (!(editing && tds[0] === sel)) tds[0].textContent = FMT[w.f](i[w.k]); }
+      else if (w.kind === 'case' || w.kind === 'chance') tds.forEach((t, c) => { if (!(editing && t === sel)) put(t, FMT[w.f](valOf(w, c, i))); });
+      else if (w.kind === 'caseout') tds.forEach((t, c) => put(t, usd(k3.list[c].r.ps)));
+      else if (w.kind === 'target') put(tds[0], usd(k3.target));
+      else if (w.kind === 'toggle') tds[0].firstChild.value = i.useExit ? '1' : '0';
+      else if (w.kind === 'calc') put(tds[0], FMT[w.f](w.get(r, i)));
+      else if (w.kind === 'row') w.get(r, i).forEach((v, n) => put(tds[n], FMT[w.f](v)));
+    });
+    const p = s.pic(i, r, col, sens, E); draw($('pic'), p); $('cap').textContent = p.label;
+    if (s.id === 'whatif') {
+      const cells = sens.grid.map(q => q.map(usd)), up = (a, b) => i.price > 0 && isFinite(sens.grid[a][b]) ? (sens.grid[a][b] >= i.price ? 'up' : 'down') : '';
+      draw($('sens'), { type: 'table', label: 'Worth of one share for different guesses', corner: 'Rate', rows: sens.rows.map(v => pct(v, 1)), cols: sens.cols.map(v => pct(v, 1) + ' growth'), cells, at: [2, 2], tone: up });
+    }
+    bar(); const bad = r.waccError || (!i.useExit && r.tvError); view.querySelector('.make').classList.toggle('bad', !!bad);
+  }
+  const put = (td, t) => { if (td.textContent !== t) { if (td.textContent) { td.classList.remove('hot'); void td.offsetWidth; td.classList.add('hot'); } td.textContent = t; } };
+
+  function bar() {
+    if (!sel) return; const w = rowOf(sel.dataset.k), i = getMake(), c = Number(sel.dataset.c); $('ref').textContent = sel.dataset.ref;
+    fx.textContent = w.words ? '= ' + w.words : w.hint || '';
+    nudge.hidden = !(sel.classList.contains('in') && w.step);
+    if (!nudge.hidden) { const id = w.k + c, v = valOf(w, c, i), wide = w.hi > 5 && (w.key || w.k) !== 'mult' && w.k !== 'startYear'; const lo = wide ? 0 : w.lo, hi = wide ? Math.max(w.step * 10, nudge.dataset.k === id ? Number(nudge.max) : v * 2 || w.step * 100) : w.hi; nudge.dataset.k = id; nudge.min = lo; nudge.max = hi; nudge.step = wide ? Math.max(w.step / 100, Number((hi / 400).toPrecision(1))) : w.step; nudge.value = v; nudge.style.setProperty('--p', Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100)) + '%'); nudge.setAttribute('aria-valuetext', FMT[w.f](v)); nudge.setAttribute('aria-label', w.label); }
+  }
+  function select(td, focus = true) {
+    if (!td) return; if (editing) finish(true);
+    grid.querySelectorAll('.sel,.src').forEach(x => x.classList.remove('sel', 'src')); sel = td; td.classList.add('sel');
+    grid.querySelectorAll('td[tabindex]').forEach(x => { x.tabIndex = x === td ? 0 : -1; });
+    const w = rowOf(td.dataset.k), c = Number(td.dataset.c); if (w.kind === 'row' && c - 1 !== col) { col = c - 1; }
+    (w.from || []).forEach(k => grid.querySelectorAll(`td[data-k="${k}"]`).forEach(x => { if (w.kind === 'target' || x.dataset.c === td.dataset.c || (!three() && x.dataset.c === '0')) x.classList.add('src'); }));
+    if (focus) (td.querySelector('select') || td).focus({ preventScroll: false }); refresh();
+  }
+  function edit(start) {
+    const w = rowOf(sel.dataset.k); if (!['in', 'case', 'chance'].includes(w.kind) || editing) return; editing = true; const before = getMake(), c = Number(sel.dataset.c), now = valOf(w, c, before);
+    const raw = w.f === 's' ? now : w.f[0] === 'p' ? String(+(now * 100).toFixed(4)) : String(now);
+    sel.innerHTML = '<input autocomplete="off" spellcheck="false">'; const inp = sel.firstChild; inp.inputMode = w.f === 's' ? 'text' : 'decimal'; inp.setAttribute('aria-label', w.label);
+    inp.value = start ?? raw; inp.focus(); if (start == null) inp.select(); undo.push(before);
+    inp.oninput = () => { const v = read(w, inp.value); inp.classList.toggle('no', v === undefined); if (v !== undefined) commit(patchOf(w, c, v, before), false); };
+    inp.onblur = () => editing && finish(true); if (start != null) inp.oninput();
+    inp._before = before;
+  }
+  function read(w, raw) { if (w.f === 's') return raw.slice(0, 60); const v = parseCell(raw, w.f); return isFinite(v) && v >= w.lo - 1e-12 && v <= w.hi + 1e-12 ? (w.k === 'startYear' ? Math.round(v) : v) : undefined; }
+  function finish(keep) {
+    if (!editing) return; const w = rowOf(sel.dataset.k), inp = sel.querySelector('input'), bad = read(w, inp.value) === undefined, before = inp._before; editing = false;
+    if (!keep || bad) saveMake(before);
+    if (keep && bad && inp.value.trim()) toast(`${w.label} needs a number from ${FMT[w.f](w.lo)} to ${FMT[w.f](w.hi)}.`);
+    if (JSON.stringify(before) === JSON.stringify(getMake())) undo.pop();
+    refresh();
+  }
+  const move = (dr, dc) => {
+    const rows = [...grid.querySelectorAll('tbody tr[data-row]')], r = rows.indexOf(sel.parentNode); let c = Number(sel.dataset.c);
+    if (dc) { const t = sel.parentNode.querySelector(`td[data-c="${c + dc}"]`); if (t) select(t); return; }
+    for (let n = r + dr; n >= 0 && n < rows.length; n += dr) { const t = rows[n].querySelector(`td[data-c="${c}"]`) || rows[n].querySelector('td[data-c]'); if (t) { select(t); return; } }
+  };
+  const nextInput = d => { const all = [...grid.querySelectorAll('td.in')], n = all.indexOf(sel) + d; if (all[n]) { select(all[n]); return true; } return false; };
+
+  grid.addEventListener('pointerdown', e => { const td = e.target.closest('td[data-k]'); if (!td || e.target.closest('input,select')) return; e.preventDefault(); const again = td === sel; select(td); if (again || e.pointerType === 'touch') edit(); });
+  grid.addEventListener('focusin', e => { const td = e.target.closest('td[data-k]'); if (td && td !== sel) select(td, false); });
+  grid.addEventListener('change', e => { if (e.target.tagName !== 'SELECT') return; const k = e.target.closest('td').dataset.k; if (k === 'useExit') commit({ useExit: e.target.value === '1' }); else if (e.target.value) { load(e.target.value); e.target.value = ''; } });
+  grid.addEventListener('keydown', e => {
+    if (e.target.tagName === 'SELECT') { return; }
+    if (editing) { if (e.key === 'Enter') { e.preventDefault(); finish(true); nextInput(e.shiftKey ? -1 : 1) || sel.focus(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); sel.focus(); } else if (e.key === 'Tab') { finish(true); if (nextInput(e.shiftKey ? -1 : 1)) e.preventDefault(); } return; }
+    const A = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
+    if (A) { e.preventDefault(); move(...A); } else if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); edit(); } else if ((e.key === 'Backspace' || e.key === 'Delete') && sel.classList.contains('in')) { e.preventDefault(); edit(''); } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1 && /[\w$.(=\-]/.test(e.key) && sel.classList.contains('in')) { e.preventDefault(); edit(e.key); }
+  });
+  let nudging = false;
+  nudge.addEventListener('input', () => { if (!nudging) { nudging = true; undo.push(getMake()); } commit(patchOf(rowOf(sel.dataset.k), Number(sel.dataset.c), Number(Number(nudge.value).toPrecision(8)), getMake()), false); });
+  nudge.addEventListener('change', () => { nudging = false; });
+  const keys = e => { if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !editing && undo.length) { e.preventDefault(); saveMake(undo.pop()); refresh(); } };
+  addEventListener('keydown', keys); ctx.onLeave(() => { if (editing) finish(true); removeEventListener('keydown', keys); });
+  const tabs = view.querySelector('.sheets'); tabs.onclick = e => { const b = e.target.closest('[data-s]'); if (b) open(Number(b.dataset.s)); };
+  tabs.onkeydown = e => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d && SHEETS[sheet + d]) { open(sheet + d); $('sheet-' + sheet).focus(); } };
+
+  function load(t) {
+    const c = { ...S.C[t], price: S.C[t].float.v / S.C[t].shares }, d = E.defaults(c), l = c.h.at(-1), q = (v, n) => Math.round(v * 10 ** n) / 10 ** n;
+    commit({ companyName: `${c.name} (${c.t})`, startYear: Number(l.fy) + 1 || 2025, rev: q(l.rev, 1), g: q(E.clamp(d.g1, -0.15, 0.45), 3), ebitda: q(E.clamp((l.ebit + (l.da || 0)) / Math.max(1, l.rev), 0, 0.85), 3), da: q(E.clamp((l.da || 0) / Math.max(1, l.rev), 0, 0.25), 3), capex: q(E.clamp((l.capex || 0) / Math.max(1, l.rev), 0, 0.35), 3), nwc: 0.01, tax: q(E.clamp(c.tax, 0, 0.45), 3), rf: d.detail.rf, erp: d.detail.erp, beta: q(d.detail.beta, 2), kd: q(d.detail.kd, 3), dw: q(d.detail.wd, 3), g_tv: q(d.gT, 3), mult: q(d.exitMult, 1), debt: q(c.debt, 1), pref: 0, cash: q(c.cash, 1), shares: q(c.shares, 1), price: 0, cases: null });
+    guide.say(`${c.name} is loaded, from its ${l.fy} yearly report. I don’t have live prices, so type today’s price on the Worth sheet.`, { at: 'right', mood: 'happy', actions: [{ label: 'Next', fn: () => { walk = 1; tour(); } }] });
+  }
+  function exportNow(kind) {
+    const [i, r, s] = calc(), k = runCases(i, E), more = k && { cases: k.list, target: k.target, up: k.up, bars: fieldBars(i, E) };
+    try {
+      const f = kind === 'xlsx' ? exportXlsx(i, E, fileBase(i.companyName)) : exportTemplatePdf(i, r, s, more);
+      const other = kind === 'xlsx' ? ['Export PDF', 'pdf'] : ['Export Excel', 'xlsx'];
+      guide.say(kind === 'xlsx' ? `Saved as ${f}. Change a blue number and it all recalculates.` : k ? `Saved as ${f}. Your three cases are on page two.` : `Saved as ${f}. Want bear and bull on page two?`, { at: 'bottom', mood: 'excited', actions: [k || three() ? { label: other[0], fn: () => exportNow(other[1]) } : { label: 'Show me cases', fn: () => open(SHEETS.length - 1) }, { label: 'Master a DCF', quiet: 1, fn: () => ctx.go('#master') }] });
+    } catch (err) { guide.react('worried'); toast(err.message || 'The file did not save. Try again.'); }
+  }
+  view.querySelector('.takes').onclick = e => { const b = e.target.closest('[data-out]'); if (b) { if (editing) finish(true); exportNow(b.dataset.out); } };
+  function reset() { commit({ ...DEFAULT_MAKE_INPUTS }); open(0); toast('Back to the sample company. Press ⌘Z to undo.'); }
+  const MOOD = { sales: 'happy', profit: '', cash: 'think', rate: 'think', later: 'wow', worth: 'proud', whatif: 'worried', cases: 'think' };
+  function tour(mood) {
+    const again = { label: 'Copy the model again', fn: clone }, over = { label: 'Start over', fn: reset };
+    if (three() && !getMake().cases) return guide.say('Want me to copy your model into a bad year, a fair one and a great one?', { at: 'left', mood: 'think', menu: [over], actions: [{ label: 'Make three cases', fn: clone }] });
+    const w = sh().walk[walk]; if (!w) return; const lastStep = walk === sh().walk.length - 1, end = lastStep && sheet === SHEETS.length - 1;
+    if (w[0]) select(grid.querySelector(`td[data-k="${w[0]}"]`), false);
+    guide.say(w[2], { at: w[1], mood: typeof mood === 'string' ? mood : walk ? '' : MOOD[sh().id], menu: three() ? [again, over] : [over], actions: end ? [{ label: 'Export PDF', fn: () => exportNow('pdf') }, { label: 'Export Excel', fn: () => exportNow('xlsx') }] : [{ label: lastStep ? `Go to ${SHEETS[sheet + 1].name}` : 'Next', fn: () => { if (lastStep) open(sheet + 1); else { walk++; tour(); } } }] });
+  }
+  function open(n) { if (editing) finish(true); sheet = n; walk = 0; col = 0; $('pic').innerHTML = ''; $('pic').className = ''; delete $('pic').dataset.t; build(); refresh(); tour(); }
+  open(sheet);
+}
