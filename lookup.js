@@ -5,6 +5,7 @@ import { latest } from './sec/edgar.js';
 import { statementPages, readStatement } from './sec/statements.js';
 import { native } from './native.js';
 import { prices } from './prices.js';
+import { SAY } from './filings.js';
 import { setRates, inDollars, homeOf } from './world.js';
 
 let index = null, fields = null, world = null;
@@ -29,11 +30,18 @@ async function live(t) {
   const c = fromSec(facts, { cash: now[0], balance: now[1], year: year[0] }); if (!usable(c)) throw new Error('Its reports are missing a line this model needs. Type the numbers instead.');
   return { t, name: hit.name, cik: hit.cik, ...c, how: 'live' };
 }
+// The reader's own key can fetch any US company's reports. The saved copy wins unless the key has a newer report.
+async function keyed(t) {
+  const x = await prices.filed(t), c = fromSec(x.facts, x.pages); if (!c || (Date.now() - Date.parse(c.asof)) / 864e5 > 200) throw new Error(`Finnhub’s newest report for ${t} is too old to use. Type its numbers instead.`);
+  if (x.oddDebt || !usable(c)) throw new Error('Its reports are missing a line this model needs. Type the numbers instead.');
+  c.notes = [x.sold && `Sales and profit: ${SAY.sold}`, `Shares: ${SAY.shares(x.rough)}`, ...c.notes.filter(n => !/^Shares:/.test(n))].filter(Boolean); return { t, name: companyList().find(c => c.t === t)?.name || x.name || t, cik: x.cik, ...c, how: 'key', why: '' };
+}
 export async function findCompany(t) {
   if (companyList().find(c => c.t === t)?.w) return { ...inDollars(await json(`data/w/${encodeURIComponent(t)}.json`)), how: 'saved', why: '' }; // the live lookup can't read these yearly reports
+  if (prices.filings()) { const kept = companyList().some(c => c.t === t) ? await json(`data/c/${encodeURIComponent(t)}.json`).catch(() => null) : null; if (!kept || (Date.now() - Date.parse(kept.asof)) / 864e5 > 100) { try { const got = await keyed(t); if (!kept || got.asof > kept.asof) return got; } catch (e) { if (!kept) throw e; } } if (kept) return { ...kept, how: 'saved', why: '' }; }
   const can = await native.status(); let why = null;
   if (can.sec) { try { return await live(t); } catch (e) { why = e; } }
   if (companyList().some(c => c.t === t)) return { ...await json(`data/c/${encodeURIComponent(t)}.json`), how: 'saved', why: why?.message || '' };
-  throw why || new Error(`${t} isn’t in the free SEC set. Type its numbers instead.`);
+  throw why || new Error(`${t} isn’t in the built-in set. Add your own free key and I can fetch any US company, or type its numbers.`);
 }
 export async function findPrice(t) { if (homeOf(t)) return { why: `It trades in ${homeOf(t).city}, which the free price service doesn’t cover.` }; if (!prices.ready()) return null; try { const [q, beta] = await Promise.all([prices.quote(t), prices.beta(t)]); return { ...q, beta }; } catch (e) { return { why: e.message }; } }

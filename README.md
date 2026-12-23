@@ -18,7 +18,8 @@ Learn what a business is worth, then work it out yourself. DCFella teaches the d
 - **Equity risk premium, beta, credit spread and working capital:** from [Aswath Damodaran's free data](https://pages.stern.nyu.edu/~adamodar/New_Home_Page/home.htm) at NYU Stern. The premium is his newest monthly figure. Beta is his yearly average for the company's industry before debt, adjusted for the company's own debt. Working capital is his yearly average for the industry, applied to the sales a company adds. Lenders and insurers use the market average. Where these rules break down, such as after a loss, the number is held in a sensible range and the page says so. With a Finnhub key, the company's own measured beta is used instead.
 - **Share price:** your own free Finnhub key, or typed by you. See below.
 - **Starting debt share and exit multiple:** worked out from the share price. Until there is one, they use the public float printed on the 10-K cover, which leaves out insiders' shares and can be over a year old. Growth comes from the company's past and is a starting guess. Check them all and change them. The page lists reasons to distrust an answer, such as a loss or unusually heavy spending.
-- **Any other company:** type its numbers, with a guide to where each one is. Banks and insurers are mostly missing, because this kind of DCF doesn't suit them.
+- **Any other US company, and newer reports:** your own free Finnhub key, straight from Finnhub to your browser. Its share counts carry a note to check them.
+- **Everything else:** type its numbers, with a guide to where each one is. Banks and insurers are mostly missing, because this kind of DCF doesn't suit them.
 
 Your inputs stay in your browser. There is no account and no tracking. Fonts load from Google Fonts.
 
@@ -55,11 +56,11 @@ There is nothing to install. With Node 21.2 or newer:
 |---|---|
 | `npm run build` | Rebuilds `app.bundle.js`. Run it after changing any `.js` or data file. |
 | `npm test` | Checks the maths, recalculates every Excel formula, and checks the collected data. |
-| `SEC_CONTACT=you@example.com npm run data -- 600` | Collects the SEC, Treasury and NYU Stern figures again. SEC asks for a contact email. |
-| `SEC_CONTACT=you@example.com npm run world -- 720` | Collects companies from other countries and the exchange rates. Run it after the line above. The European site is slow, so each run spends at most 20 minutes there and the next run carries on from that point. Reports already read are not fetched again. |
+| `SEC_CONTACT=you@example.com npm run data -- 600` | Optional. Collects the built-in SEC, Treasury and NYU Stern figures again. SEC asks for a contact email. |
+| `SEC_CONTACT=you@example.com npm run world -- 720` | Optional. Collects companies from other countries that file with the SEC, and the exchange rates. |
 | `npm run mac` | Builds the Mac app. |
 
-A GitHub Action can collect the data every weekday. It stays off until the repository has a secret named `SEC_CONTACT`.
+Nothing has to be collected for the site to work: people use their own key or type the numbers.
 
 The maths is in `engine.js`, the lessons in `course.js`, the spreadsheet in `make.js`.
 

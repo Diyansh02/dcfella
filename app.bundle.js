@@ -1875,9 +1875,52 @@ const native = {
 return { native };
 })();
 
+const { toFacts, SAY } = (() => {
+// Turns the company reports Finnhub hands out (the same 10-K and 10-Q filings the SEC has) into the shape the calculator reads. Same file in DCFella and CCAlly.
+// They are asked for with the reader's own key, one company at a time, in the reader's own browser. Nothing is stored in the site's files.
+const day = s => String(s || '').slice(0, 10), away = (a, b) => (Date.parse(b) - Date.parse(a)) / 864e5 + 1;
+const bare = c => String(c).replace(/^us-gaap[_:]/, ''), ours = c => /^us-gaap[_:]/.test(c) || !/[_:]/.test(c), amount = r => typeof r.value === 'number' && isFinite(r.value);
+const SUBTOTAL = /^Cash\w*And\w*(Investments|Securities)$|^LiabilitiesCurrent$/; // sums of other lines, which must not be counted again
+const PROFIT = ['ProfitLoss', 'NetIncomeLoss'];
+
+// quarterly and annual are Finnhub's lists of reports, about is its short company profile
+function toFacts(quarterly, annual, about = {}) {
+  const gaap = {}, dei = {}, pages = {}, seen = new Set(), all = [...(annual || []), ...(quarterly || [])].filter(r => /^10-[KQ]T?(\/A)?$/.test(r.form) && r.report && r.endDate && !seen.has(r.accessNumber) && seen.add(r.accessNumber)); if (!all.length) return null;
+  all.sort((a, b) => day(a.endDate) < day(b.endDate) ? -1 : day(a.endDate) > day(b.endDate) ? 1 : day(a.filedDate) < day(b.filedDate) ? -1 : 1);
+  // units come as usd, u_usd, unit_standard_usd_4ggb and so on
+  const put = (r, row, start) => { if (!ours(row.concept) || !amount(row)) return; const money = /usd/i.test(row.unit), count = /share/i.test(row.unit), unit = money && !count ? 'USD' : count && !money ? 'shares' : ''; if (!unit) return; ((gaap[bare(row.concept)] ||= { units: {} }).units[unit] ||= []).push({ ...(start ? { start } : {}), end: day(r.endDate), val: row.value, accn: r.accessNumber, form: r.form.replace('T', ''), filed: day(r.filedDate), fp: /^10-K/.test(r.form) ? 'FY' : `Q${r.quarter}` }); };
+  for (const r of all) {
+    const { bs = [], ic = [], cf = [] } = r.report, start = day(r.startDate), find = (rows, t) => rows.find(x => bare(x.concept) === t && amount(x))?.value;
+    // The cash flow statement always runs from the start of the year. The income statement does too if both show the same profit. If not, it covers only the quarter, and is left out.
+    const whole = away(start, day(r.endDate)) < 100 || /^10-K/.test(r.form) || PROFIT.some(a => PROFIT.some(b => find(ic, a) != null && find(ic, a) === find(cf, b)));
+    if (whole) for (const x of ic) put(r, x, start); for (const x of cf) put(r, x, start); for (const x of bs) put(r, x, '');
+  }
+  const last = all.at(-1), end = day(last.endDate), rows = (list, back) => list.map(x => ({ tag: bare(x.concept), label: (SUBTOTAL.test(bare(x.concept)) ? 'Total ' : '') + String(x.label || ''), vals: [amount(x) ? x.value / 1e6 : null, back ? (v => v == null ? null : v / 1e6)(back.report.cf?.find(y => y.concept === x.concept)?.value) : null] }));
+  const page = (r, list, back) => ({ months: Math.round(away(day(r.startDate), day(r.endDate)) / 30.4), ends: [day(r.endDate), back ? day(back.endDate) : ''], form: r.form, filed: day(r.filedDate), url: '', rows: rows(list || [], back) });
+  const before = all.filter(r => Math.abs(away(day(r.endDate), end) - 366) < 12).at(-1), year = all.filter(r => /^10-K/.test(r.form)).at(-1);
+  pages.cash = page(last, last.report.cf, before); pages.balance = page(last, last.report.bs); if (year && year !== last) pages.year = page(year, year.report.cf);
+  // Now and then a debt here is wrong. It can't be right if it and the other lines come to more than everything owed.
+  const b = t => { const x = (last.report.bs || []).find(x => bare(x.concept) === t && amount(x)); return x ? x.value : 0; }, far = Math.max(b('LongTermDebtNoncurrent'), b('LongTermDebtAndCapitalLeaseObligations'), b('LongTermDebt')), owed = b('Liabilities') || (b('LiabilitiesAndStockholdersEquity') - (b('StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest') || b('StockholdersEquity'))), oddDebt = owed > 0 && far + b('LiabilitiesCurrent') > owed * 1.01;
+  const now = new Date().toISOString().slice(0, 10), tell = (tag, unit, val) => { if (val > 0) dei[tag] = { units: { [unit]: [{ end: now, val, accn: last.accessNumber, form: '10-K', filed: day(last.filedDate) }] } }; };
+  tell('EntityCommonStockSharesOutstanding', 'shares', about.shareOutstanding * 1e6); if (about.currency === 'USD') tell('EntityPublicFloat', 'USD', about.marketCapitalization * 1e6);
+  // Finnhub's own share count stands in when the report's data has no diluted one
+  const D = 'WeightedAverageNumberOfDilutedSharesOutstanding', rough = !gaap[D]?.units.shares?.some(e => e.end === end) && !gaap.WeightedAverageNumberOfShareOutstandingBasicAndDiluted?.units.shares?.some(e => e.end === end) && about.shareOutstanding > 0;
+  if (rough) { gaap[D] = { units: { shares: [{ start: day(last.startDate), end, val: about.shareOutstanding * 1e6, accn: last.accessNumber, form: last.form, filed: day(last.filedDate) }] } }; delete dei.EntityCommonStockSharesOutstanding; }
+  return { facts: { cik: Number(last.cik), facts: { 'us-gaap': gaap, dei } }, pages, cik: Number(last.cik), name: about.name || '', oddDebt, rough, sold: [...(last.report.ic || []), ...(last.report.cf || [])].some(x => /IncomeLossFromDiscontinuedOperation/.test(x.concept) && !/PerShare|Per\w+Share/.test(x.concept) && x.value) };
+}
+const SAY = {
+  debt: 'Finnhub’s copy of the balance sheet doesn’t add up, so I left this blank. Take total debt minus cash from the report.',
+  sold: 'The company sold or closed part of its business, and last year’s numbers may still include it. Compare this with the report.',
+  shares: rough => rough ? 'This is Finnhub’s latest count of the company’s shares. It leaves out shares that options could add, so compare it with the report.' : 'This uses Finnhub’s latest count of the company’s shares. Compare it with the report.',
+};
+
+return { toFacts, SAY };
+})();
+
 const { nyDay, nyTime, holidays, session, isFresh, prices } = (() => {
 // Today's share price, looked up with the reader's own free Finnhub key. Used by lookup.js, find.js and the builder. Same file in DCFella and CCAlly.
 // The key stays in this browser (or in the Mac's Keychain) and goes to finnhub.io only. No price is ever saved into the site's own files.
+
 
 const SLOT = 'finnhub.key', HOST = 'https://finnhub.io/api/v1/'; let held = '', mac = false;
 const saved = () => { try { return localStorage.getItem(SLOT) || held; } catch { return held; } };
@@ -1926,6 +1969,10 @@ const prices = {
     let q; if (native.here) { const n = await native.quote(t); q = { price: n.price, date: n.date, at: n.at || null }; } else { if (!saved()) throw new Error('Add your free Finnhub key to fill this in.'); q = read(await ask(`quote?symbol=${sym(t)}`, saved()), t); }
     recent.set(t, { ...q, got: Date.now() }); return q;
   },
+  // The company's own reports, asked for with the reader's key. Works for any company that files 10-Ks, in the browser only.
+  filings: () => !native.here && !!saved(),
+  async filed(t) { const k = saved(), s = sym(t), [q, a, p] = await Promise.all([ask(`stock/financials-reported?symbol=${s}&freq=quarterly`, k), ask(`stock/financials-reported?symbol=${s}&freq=annual`, k), ask(`stock/profile2?symbol=${s}`, k)]); const got = toFacts(q?.data, a?.data, p || {}); if (!got) throw new Error(`Finnhub has no US reports for ${t}. Type its numbers instead, and I’ll show you where to look.`); return got; },
+  async find(q) { const r = await ask(`search?q=${encodeURIComponent(q)}&exchange=US`, saved()), up = q.trim().toUpperCase(); return (r?.result || []).filter(x => /^[A-Z][A-Z.]{0,6}$/.test(x.symbol || '') && /common stock|reit|adr|^$/i.test(x.type || '')).slice(0, 6).map(x => ({ t: x.symbol.replace(/\./g, '-'), name: String(x.description || x.symbol).slice(0, 80).toLowerCase().replace(/(^|[\s\-&.(])([a-z])/g, (_, a, b) => a + b.toUpperCase()), exact: x.symbol === up })); },
   // How much the share has moved with the market, as Finnhub measures it. Quietly nothing if it isn't there.
   async beta(t) { try { const b = native.here ? await native.beta(t) : (await ask(`stock/metric?symbol=${sym(t)}&metric=all`, saved())).metric?.beta; return b > 0 && b < 4 ? Math.round(b * 100) / 100 : null; } catch { return null; } },
 };
@@ -2069,10 +2116,10 @@ function askKey(done, back) {
     dialog(`<p class="fd-means">The Mac app keeps your key in the Mac’s own Keychain. Add it in Data Settings, and prices fill in by themselves.</p><ol><li>${out('https://finnhub.io/register', 'Get a free key', 'btn')}<span>Sign up at Finnhub, then copy the long code called API key.</span></li><li><button type="button" class="btn quiet" id="fd-set">Open Data Settings</button><span>Paste it there and press Save.</span></li></ol><p class="fd-fine">Finnhub’s free plan is for personal use, so don’t republish its prices.</p>`, 'Today’s prices, by themselves');
     q('#fd-set').onclick = () => { box.close(); native.settings().catch(() => {}); }; box.onclose = () => back?.(); return;
   }
-  dialog(`<p class="fd-means">Finnhub is a price service. It gives each person a free key, which is like a library card for its prices. It covers every company that trades in the US, including ones from other countries such as Toyota and SAP. You do this once.</p>
+  dialog(`<p class="fd-means">Finnhub is a data service for share prices and company reports. It gives each person a free key, which is like a library card. It fills in today’s price of anything that trades in the US, including Toyota and SAP. It also gets the newest yearly and quarterly reports of any US company, even ones I don’t have. You do this once.</p>
     <ol><li>${out('https://finnhub.io/register', 'Get a free key', 'btn')}<span>Opens Finnhub in a new tab. Sign up there, or sign in.</span></li><li>Copy the long code called <b>API key</b> from its Dashboard page.</li>
     <li><form id="fd-form"><label for="fd-in">Paste it here</label><div><input id="fd-in" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300"><button class="btn">Check it</button></div><p id="fd-say" role="status">${have ? 'A key is saved in this browser and working. Paste a new one to replace it.' : ''}</p></form></li></ol>
-    <p class="fd-fine">Your key is saved in this browser only, and is sent to Finnhub and nobody else. The free plan is for personal use, so don’t republish its prices.${have ? ' <button type="button" id="fd-forget">Forget my key</button>' : ''}</p>`, 'Today’s prices, by themselves');
+    <p class="fd-fine">Your key is saved in this browser only, and is sent to Finnhub and nobody else. The free plan is for personal use, so don’t republish its prices.${have ? ' <button type="button" id="fd-forget">Forget my key</button>' : ''}</p>`, 'Fill numbers in with your own key');
   const inp = q('#fd-in'), say = q('#fd-say'), go = q('#fd-form .btn'); let busy = false;
   const go1 = async () => {
     if (busy || !inp.value.trim()) return; busy = true; go.disabled = true; say.className = ''; say.textContent = 'Trying it on Apple…';
@@ -2322,6 +2369,7 @@ const { startLookup, countryRisk, companyList, rate, industry, findCompany, find
 
 
 
+
 let index = null, fields = null, world = null;
 const json = async url => { const r = await fetch(url); if (!r.ok) throw new Error('missing'); return r.json(); };
 async function startLookup() { await prices.start(); if (location.protocol === 'file:') return null; [index, fields, world] = await Promise.all(['data/index.json', 'data/industry.json', 'data/world.json'].map(f => json(f).catch(() => null)));
@@ -2344,12 +2392,19 @@ async function live(t) {
   const c = fromSec(facts, { cash: now[0], balance: now[1], year: year[0] }); if (!usable(c)) throw new Error('Its reports are missing a line this model needs. Type the numbers instead.');
   return { t, name: hit.name, cik: hit.cik, ...c, how: 'live' };
 }
+// The reader's own key can fetch any US company's reports. The saved copy wins unless the key has a newer report.
+async function keyed(t) {
+  const x = await prices.filed(t), c = fromSec(x.facts, x.pages); if (!c || (Date.now() - Date.parse(c.asof)) / 864e5 > 200) throw new Error(`Finnhub’s newest report for ${t} is too old to use. Type its numbers instead.`);
+  if (x.oddDebt || !usable(c)) throw new Error('Its reports are missing a line this model needs. Type the numbers instead.');
+  c.notes = [x.sold && `Sales and profit: ${SAY.sold}`, `Shares: ${SAY.shares(x.rough)}`, ...c.notes.filter(n => !/^Shares:/.test(n))].filter(Boolean); return { t, name: companyList().find(c => c.t === t)?.name || x.name || t, cik: x.cik, ...c, how: 'key', why: '' };
+}
 async function findCompany(t) {
   if (companyList().find(c => c.t === t)?.w) return { ...inDollars(await json(`data/w/${encodeURIComponent(t)}.json`)), how: 'saved', why: '' }; // the live lookup can't read these yearly reports
+  if (prices.filings()) { const kept = companyList().some(c => c.t === t) ? await json(`data/c/${encodeURIComponent(t)}.json`).catch(() => null) : null; if (!kept || (Date.now() - Date.parse(kept.asof)) / 864e5 > 100) { try { const got = await keyed(t); if (!kept || got.asof > kept.asof) return got; } catch (e) { if (!kept) throw e; } } if (kept) return { ...kept, how: 'saved', why: '' }; }
   const can = await native.status(); let why = null;
   if (can.sec) { try { return await live(t); } catch (e) { why = e; } }
   if (companyList().some(c => c.t === t)) return { ...await json(`data/c/${encodeURIComponent(t)}.json`), how: 'saved', why: why?.message || '' };
-  throw why || new Error(`${t} isn’t in the free SEC set. Type its numbers instead.`);
+  throw why || new Error(`${t} isn’t in the built-in set. Add your own free key and I can fetch any US company, or type its numbers.`);
 }
 async function findPrice(t) { if (homeOf(t)) return { why: `It trades in ${homeOf(t).city}, which the free price service doesn’t cover.` }; if (!prices.ready()) return null; try { const [q, beta] = await Promise.all([prices.quote(t), prices.beta(t)]); return { ...q, beta }; } catch (e) { return { why: e.message }; } }
 
@@ -2666,7 +2721,7 @@ function renderMake(view, ctx) {
   const yearly = t => { const c = S.C[t], l = c?.h.at(-1); return c && { ...c, asof: l.end, form: c.src.form, filed: c.src.filed, url: l.url || c.src.url, notes: [], ltm: { rev: l.rev, ebit: l.ebit, da: l.da || 0, capex: l.capex || 0 }, how: 'saved' }; };
   async function load(t) {
     const n = ++looking; guide.say(`Looking up ${S.C[t]?.name || t}.`, { at: 'left', mood: 'think' });
-    let c, price, why; try { c = await findCompany(t).catch(e => { const y = yearly(t); if (y) return y; throw e; }); price = await findPrice(t); why = price?.why; if (why) price = null; } catch (e) { if (n === looking && grid.isConnected) { guide.say('That one didn’t work. Try another company, or type the numbers yourself.', { at: 'left', mood: 'oops' }); toast(e.message === 'missing' || e instanceof TypeError ? 'That lookup didn’t work. Try again, or type the numbers yourself.' : e.message); } return; }
+    let c, price, why; try { c = await findCompany(t).catch(e => { const y = yearly(t); if (y) return y; throw e; }); price = await findPrice(t); why = price?.why; if (why) price = null; } catch (e) { if (n === looking && grid.isConnected) { guide.say(prices.ready() ? 'That one didn’t work. Try another company, or type the numbers yourself.' : 'I don’t have that one. Your own free key can fetch any US company, or you can type the numbers yourself.', { at: 'left', mood: 'oops', ...(prices.ready() ? {} : { actions: [{ label: 'Use my own key', fn: () => askKey(() => { keyed(); if (prices.ready()) load(t); }) }] }) }); toast(e.message === 'missing' || e instanceof TypeError ? 'That lookup didn’t work. Try again, or type the numbers yourself.' : e.message); } return; }
     if (n !== looking || !grid.isConnected) return; if (editing) finish(true);
     // The market value on the 10-K cover stands in for a price only when setting the starting debt share and multiple.
     const base = rate(E), land = c.where ? countryRisk(c.where) : null, mk = { ...base, erp: base.erp + (land?.v || 0) }, own = S.C[t], ind = industry(c.t) || { bu: own?.bu ?? 0.9, wc: 0.093, name: '', asof: 'January 2026' }, tax = Math.round(E.clamp(c.tax ?? 0.21, 0, 0.45) * 1000) / 1000, at = price ? price.price : c.float ? c.float.v / c.shares : standIn(c) / c.shares, lend = lender(c, mk.rf), g = Math.round(E.clamp(growthOf(c, ind, tax, at, mk), -0.15, 0.45) * 1000) / 1000, d = E.defaults({ ...c, bu: ind.bu, tax, price: at }, mk.rf, mk.erp), m = E.atPrice({ price: at, shares: c.shares, debt: c.debt, cash: c.cash, ebitda: c.ltm.ebit + c.ltm.da, bu: ind.bu, tax }), l = c.ltm, q = (v, n) => Math.round(v * 10 ** n) / 10 ** n, part = (v, hi) => q(E.clamp(v / l.rev, 0, hi), 3), name = own?.name || c.name, auto = { bu: ind.bu, ebitda: q(l.ebit + l.da, 1), own: price?.beta || null, wild: !price?.beta && wild(m.beta), beta: price?.beta || tame(m.beta), dw: q(m.wd, 3), mult: q(m.exitMult, 1), kd: q(lend.kd, 4), lend: lend.why, nwc: q(ind.wc * g / (1 + g), 4), wc: ind.wc, wcOf: ind.wcName || '' };
