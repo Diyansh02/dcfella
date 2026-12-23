@@ -54,8 +54,8 @@ There is nothing to install. With Node 21.2 or newer:
 
 | Command | What it does |
 |---|---|
-| `npm run build` | Rebuilds `app.bundle.js`. Run it after changing any `.js` or data file. |
-| `npm test` | Checks the maths, recalculates every Excel formula, and checks the collected data. |
+| `npm run build` | Rebuilds `app.bundle.js` and stamps `index.html`, so browsers fetch the new files. Run it after changing any `.js`, `.css` or data file. |
+| `npm test` | Checks that the build is up to date, checks the maths, recalculates every Excel formula, and checks the collected data. |
 | `SEC_CONTACT=you@example.com npm run data -- 600` | Optional. Collects the built-in SEC, Treasury and NYU Stern figures again. SEC asks for a contact email. |
 | `SEC_CONTACT=you@example.com npm run world -- 720` | Optional. Collects companies from other countries that file with the SEC, and the exchange rates. |
 | `npm run mac` | Builds the Mac app. |

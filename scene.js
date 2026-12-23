@@ -1,5 +1,5 @@
 // The landing objects: three real folders, laid out on top of DOM slots so they follow the page at any size.
-import { COLORS, INK, drawMark, studio, damp } from './kit.js';
+import { COLORS, drawMark, studio, damp } from './kit.js';
 
 const W = 2.4, H = 3.0;
 
@@ -65,15 +65,15 @@ function engrave(renderer, kind, ink) {
   const g = c.getContext('2d'), out = g.createImageData(N, N), rgb = new T.Color(ink);
   const [R, G, B] = [rgb.r, rgb.g, rgb.b].map(v => Math.round(Math.pow(v, 1 / 2.2) * 255));
   let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  // Three million pixels while the page opens, so the slow sums are done once, or only where there could be ink.
+  const light = Float64Array.from({ length: 256 }, (_, v) => Math.pow(v / 255, 0.75)), sway = Float64Array.from({ length: N }, (_, x) => Math.sin(x * 0.012) * 5);
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    const l = Math.pow(px[((N - 1 - y) * N + x) * 4] / 255, 0.75); // 0 dark, 1 light
-    const wob = Math.sin(x * 0.012) * 5 + Math.sin(x * 0.031 + y * 0.006) * 2.5;
-    const line = 0.5 + 0.5 * Math.sin((y + wob + l * 7) * 0.78);
-    const cross = 0.5 + 0.5 * Math.sin((x * 0.72 + y * 0.72) * 0.82);
-    const dark = 1 - l;
-    const t = dark > 0.62 ? Math.min(line, cross * 0.9) : line;
-    const on = dark * 1.12 - 0.06 > t * 0.92 + (rnd() - 0.5) * 0.14 ? 1 : 0;
-    const i = (y * N + x) * 4; out.data[i] = R; out.data[i + 1] = G; out.data[i + 2] = B; out.data[i + 3] = on * 255;
+    const l = light[px[((N - 1 - y) * N + x) * 4]], dark = 1 - l, grain = (rnd() - 0.5) * 0.14; // l: 0 dark, 1 light
+    if (dark * 1.12 - 0.06 <= grain) continue; // too light for any line: stays clear
+    const line = 0.5 + 0.5 * Math.sin((y + sway[x] + Math.sin(x * 0.031 + y * 0.006) * 2.5 + l * 7) * 0.78);
+    const t = dark > 0.62 ? Math.min(line, (0.5 + 0.5 * Math.sin((x * 0.72 + y * 0.72) * 0.82)) * 0.9) : line;
+    if (dark * 1.12 - 0.06 <= t * 0.92 + grain) continue;
+    const i = (y * N + x) * 4; out.data[i] = R; out.data[i + 1] = G; out.data[i + 2] = B; out.data[i + 3] = 255;
   }
   g.putImageData(out, 0, 0);
   return c;

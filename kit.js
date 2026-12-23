@@ -2,7 +2,6 @@
 export const COLORS = {
   blue: '#7FA8D9', gold: '#E9B440', red: '#E8623A', green: '#357A56', ink: '#26241F', cream: '#F3E7CF', rose: '#E08FA8',
 };
-export const INK = '#1B1A17';
 
 // The mark is the buddy: a round head with a folder tab, a dark visor and two bright eyes.
 export const HEAD_PATH = 'M10.5 8H6.2V7A2.5 2.5 0 0 1 8.7 4.5h4.1A2.5 2.5 0 0 1 15.3 7v1H21.5A7.5 7.5 0 0 1 29 15.5v5A7.5 7.5 0 0 1 21.5 28h-11A7.5 7.5 0 0 1 3 20.5v-5A7.5 7.5 0 0 1 6.2 9.3V8Z';
@@ -26,9 +25,9 @@ export function roundedBox(w, h, d, r, seg = 10) {
   const lim = [w / 2 - r, h / 2 - r, d / 2 - r];
   const half = [w / 2, h / 2, d / 2];
   // Spread the grid so that the rounded edges get most of the vertices.
-  const warp = (x, H, L) => { const t = x / H; const s = Math.sign(t) * Math.pow(Math.abs(t), 0.55); return Math.abs(t) < 1e-6 ? 0 : s * H; };
+  const warp = (x, H) => { const t = x / H; const s = Math.sign(t) * Math.pow(Math.abs(t), 0.55); return Math.abs(t) < 1e-6 ? 0 : s * H; };
   for (let i = 0; i < p.count; i++) {
-    v.set(warp(p.getX(i), half[0], lim[0]), warp(p.getY(i), half[1], lim[1]), warp(p.getZ(i), half[2], lim[2]));
+    v.set(warp(p.getX(i), half[0]), warp(p.getY(i), half[1]), warp(p.getZ(i), half[2]));
     c.set(Math.max(-lim[0], Math.min(lim[0], v.x)), Math.max(-lim[1], Math.min(lim[1], v.y)), Math.max(-lim[2], Math.min(lim[2], v.z)));
     v.sub(c).normalize();
     n.setXYZ(i, v.x, v.y, v.z);

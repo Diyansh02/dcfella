@@ -1,6 +1,6 @@
 // Adds each company's public float (the market value printed on the cover of its yearly report) to data/companies.json.
 // It gives the model a free, dated starting point for the debt share and the exit multiple. No share prices are stored.
-// Run: SEC_CONTACT=you@example.com npm run data
+// Run: SEC_CONTACT=you@example.com node scripts/fetch-float.mjs
 import fs from 'node:fs';
 import path from 'node:path';
 

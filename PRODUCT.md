@@ -1,7 +1,5 @@
 # Product
 
-<!-- impeccable:product-schema 1 -->
-
 ## Platform
 
 web
@@ -34,7 +32,7 @@ Static site, vanilla ES modules bundled by `scripts/build.mjs` into `app.bundle.
 
 ## Evidence on Hand
 - `data/index.json` and `data/c/`: the latest twelve months for about 600 companies and the 10-year Treasury rate, used by Make (added 2026-12-22, when the owner asked for current data).
-- `data/companies.json`: 53 companies from SEC EDGAR 10-K filings, used by the lessons and the daily call; `data/baserates.json`.
+- `data/companies.json`: 53 companies from SEC EDGAR 10-K filings, used by the lessons and the daily call; `data/baserates.json`, used by the maths tests only.
 - No testimonials, user counts, logos, or press exist. None may be invented.
 
 ## Product Principles

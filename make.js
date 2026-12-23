@@ -1,7 +1,7 @@
 // Make a DCF: a small spreadsheet, opened one sheet at a time, with a picture that moves as you type.
 import { esc, pct, big, draw } from './viz.js';
 import { cloneCases, runCases, fieldBars, setChance, solve, CASES, CASE_NAMES } from './cases.js';
-import { fileBase } from './pdf-export.js';
+import { fileBase, loadPdf } from './pdf-export.js';
 import { exportXlsx } from './xlsx.js';
 import { findCompany, findPrice, companyList, rate, industry, countryRisk } from './lookup.js';
 import { readMoney, homeOf, inMonths } from './world.js';
@@ -15,6 +15,7 @@ export const DEFAULT_MAKE_INPUTS = {
 
 const num = (v, d = 1) => !isFinite(v) ? 'N/A' : v < 0 ? `(${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })})` : v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 const usd0 = v => (v < 0 ? '-$' : '$') + Math.abs(Math.round(v)).toLocaleString('en-US');
+const brief = v => Math.abs(v) < 20 ? usd(v) : usd0(v); // whole dollars, except where the cents are most of the difference
 const usd = v => !isFinite(v) ? 'N/A' : (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const FMT = { m: v => num(v), p: v => isFinite(v) ? (v * 100).toFixed(1) + '%' : 'N/A', p0: v => isFinite(v) ? Math.round(v * 100) + '%' : 'N/A', p2: v => isFinite(v) ? (v * 100).toFixed(2) + '%' : 'N/A', x: v => num(v, 2), t: v => num(v) + '×', y: v => String(v), s: v => v, d: usd, f: v => isFinite(v) ? v.toFixed(3) : 'N/A' };
 
@@ -97,11 +98,11 @@ export const SHEETS = [
     pic: (i, r) => ({ type: 'steps', label: 'From the whole company to the owners’ part', items: [{ label: 'Company', v: r.ev, text: big(r.ev), total: 1 }, { label: i.pref ? 'Debt, pref.' : 'Debt', v: -i.debt - i.pref, text: big(-i.debt - i.pref) }, { label: 'Cash', v: i.cash, text: big(i.cash) }, { label: 'Owners', v: r.eq, text: big(r.eq), total: 1, tone: r.eq < 0 ? 'bad' : 'good' }] }),
     walk: [['debt', 'left', 'Pay back what’s owed, then count the cash.'], ['shares', 'bottom', 'Cut what’s left into shares.'], ['ps', 'right', 'There’s your answer. Now let’s find out how much to trust it.']] },
   { id: 'whatif', name: 'What if', rows: [],
-    pic: (i, r, c, s) => ({ type: 'columns', label: 'One share at each discount rate. For learning, not investment advice.', items: s.rows.map((w, n) => ({ label: pct(w, 1), v: s.grid[n][2], text: isFinite(s.grid[n][2]) ? usd0(s.grid[n][2]) : 'N/A', tone: n === 2 ? 'good' : '' })) }),
+    pic: (i, r, c, s) => ({ type: 'columns', label: 'One share at each discount rate. For learning, not investment advice.', items: s.rows.map((w, n) => ({ label: pct(w, 1), v: s.grid[n][2], text: isFinite(s.grid[n][2]) ? brief(s.grid[n][2]) : 'N/A', tone: n === 2 ? 'good' : '' })) }),
     head: (i, r, c, s) => { const v = s.grid.flat().filter(isFinite); return v.length ? `One share could be worth ${usd(Math.min(...v))} to ${usd(Math.max(...v))}.` : 'Check the Later and Worth sheets first.'; },
     walk: [[null, 'left', 'Every guess can miss, so here are 25 answers. Yours is in the middle.'], [null, 'right', 'Shaded boxes beat today’s price. That’s a whole DCF. Take it with you?']] },
   { id: 'cases', name: 'Cases', rows: [], head: (i, r, c, s, E) => { const k = runCases(i, E); return !k ? 'One model, three futures: a bad one, a fair one and a great one.' : isFinite(k.target) ? `Weighing all three, one share is worth ${usd(k.target)}${isFinite(k.up) ? `, ${Math.abs(k.up * 100).toFixed(1)}% ${k.up >= 0 ? 'above' : 'below'} its price` : ''}.` : 'One case has no answer yet. Check its growth forever and the number of shares.'; },
-    pic: (i, r, c, s, E) => { const k = runCases(i, E), t = k && isFinite(k.target) ? [{ v: k.target, label: `Weighted ${usd(k.target)}`, low: 1 }] : []; return { type: 'range', label: 'How wide the answer gets. For learning, not investment advice.', items: fieldBars(i, E).map(b => ({ ...b, text: `${usd0(b.lo)} to ${usd0(b.hi)}`, main: b.id === 'cases' })), lines: [...(i.price > 0 ? [{ v: i.price, label: `Today ${usd(i.price)}` }] : []), ...t] }; },
+    pic: (i, r, c, s, E) => { const k = runCases(i, E), t = k && isFinite(k.target) ? [{ v: k.target, label: `Weighted ${usd(k.target)}`, low: 1 }] : []; return { type: 'range', label: 'How wide the answer gets. For learning, not investment advice.', items: fieldBars(i, E).map(b => ({ ...b, text: `${brief(b.lo)} to ${brief(b.hi)}`, main: b.id === 'cases' })), lines: [...(i.price > 0 ? [{ v: i.price, label: `Today ${usd(i.price)}` }] : []), ...t] }; },
     walk: [['c_g', 'left', 'Three copies of your model. Blue numbers in Bear and Bull are yours to push around.'], ['chance', 'left', 'How likely is each one? The three always add up to 100%.'], ['target', 'right', 'Each answer times its chance gives one price. The bars show how sure we are.']] },
 ];
 
@@ -349,7 +350,8 @@ export function renderMake(view, ctx) {
     const warn = doubts(i), more = make('details', '', make('summary', '', 'Where the other numbers come from'), make('ul', '', ...rows.map(r => make('li', '', r)))); more.open = !!was;
     p.replaceChildren(make('p', '', `${f.name}: twelve months to ${inMonths(f.asof)}, from its `, link, `${f.live ? ', looked up just now' : f.why ? ` (saved copy, because the live lookup failed: ${f.why.replace(/\.$/, '')})` : ''}. `, tell, ' ', ...(f.t && !homeOf(f.t) ? [b] : [])), ...(warn.length ? [make('div', 'doubt', make('p', '', 'Before you trust this answer:'), make('ul', '', ...warn.map(w => make('li', '', w))))] : []), more);
   }
-  function exportNow(kind) {
+  async function exportNow(kind) {
+    if (kind === 'pdf' && !window.jspdf) { try { await loadPdf(); } catch (err) { guide.react('worried'); toast(err.message); return; } if (!grid.isConnected) return; }
     const [i, r, s] = calc(), k = runCases(i, E), more = k && { cases: k.list, target: k.target, up: k.up, bars: fieldBars(i, E) };
     try {
       const f = kind === 'xlsx' ? exportXlsx(i, E, fileBase(i.companyName)) : exportTemplatePdf(i, r, s, more);
@@ -368,5 +370,6 @@ export function renderMake(view, ctx) {
     guide.say(w[2], { at: w[1], mood: typeof mood === 'string' ? mood : walk ? '' : MOOD[sh().id], menu: three() ? [again, key, over] : [key, over], actions: end ? [{ label: 'Export PDF', fn: () => exportNow('pdf') }, { label: 'Export Excel', fn: () => exportNow('xlsx') }] : [{ label: lastStep ? `Go to ${SHEETS[sheet + 1].name}` : 'Next', fn: () => { if (lastStep) open(sheet + 1); else { walk++; tour(); } } }] });
   }
   function open(n) { if (editing) finish(true); sheet = n; walk = 0; col = 0; $('pic').innerHTML = ''; $('pic').className = ''; delete $('pic').dataset.t; build(); refresh(); tour(); }
+  loadPdf().catch(() => {}); // ready before it is asked for; the export tries again if this fails
   open(sheet); { const i = getMake(); if (i.priceAt?.by === 'Finnhub' && (old(i) || Date.now() - (i.priceAt.at || 0) > 6e5)) freshPrice(); }
 }

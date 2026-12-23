@@ -19,7 +19,6 @@ const FEEL = {
   dizzy: { eye: 'swirl', open: 1, tilt: 0.1, lift: 0.2, brow: 0, smile: -0.2, mouth: 0.4, cheek: 0.2, wobble: 1, secs: 2.4 },
   sleepy: { eye: 'shut', open: 1, tilt: 0, lift: 0, brow: 0, smile: 0.15, mouth: 0, cheek: 0.3, secs: 1e9 },
 };
-export const FEELINGS = Object.keys(FEEL);
 
 export function createGuide({ getMuted, setMuted, onClose, getCompanies = () => ({}) }) {
   const rig = document.createElement('div'); rig.className = 'buddy'; rig.hidden = true;

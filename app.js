@@ -18,7 +18,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('dcfella.v3.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('dcfella.v3.' + k, JSON.stringify(v)); } catch {} },
 };
-const S = { C: {}, BR: {} };
+const S = { C: {} };
 let makeInputs = { ...DEFAULT_MAKE_INPUTS, ...store.get('makeInputs', {}) }, scene = null, leavers = [], muters = [], toastT = 0, firstDesk = true, opening = 0;
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
 const speedColor = () => (SPEEDS.find(s => s[0] === store.get('speed', 'slow')) || SPEEDS[0])[2];
@@ -79,15 +79,12 @@ document.fonts?.ready.then(() => guide.place());
 // ---------- opening ----------
 const started = performance.now();
 let booted = false;
-async function bootWith(C, BR) {
-  if (booted) return; booted = true; S.C = C; S.BR = BR;
-  await startLookup();
-  await Promise.race([Promise.all(['500 40px "Libre Caslon Condensed"', 'italic 400 40px "Libre Caslon Condensed"', '400 18px "Schibsted Grotesk"'].map(f => document.fonts.load(f))).catch(() => {}), new Promise(r => setTimeout(r, 2500))]);
+async function bootWith(C) {
+  if (booted) return; booted = true; S.C = C;
+  const fonts = Promise.race([Promise.all(['500 40px "Libre Caslon Condensed"', 'italic 400 40px "Libre Caslon Condensed"', '400 18px "Schibsted Grotesk"'].map(f => document.fonts.load(f))).catch(() => {}), new Promise(r => setTimeout(r, 2500))]);
+  await Promise.all([startLookup(), fonts]);
   if (hasWebGL()) { try { scene = createScene(canvas, { learnColor: speedColor(), onOpen: openFolder, onHover: i => ctx.hover?.(i) }); } catch (err) { console.warn('3D folders are off:', err.message); scene = null; } }
   const wait = reduced() ? 0 : Math.max(0, 1900 - (performance.now() - started));
   setTimeout(() => { loader.classList.add('done'); setTimeout(() => loader.remove(), 700); route(); }, wait);
 }
-Promise.all([
-  fetch('data/companies.json').then(r => r.json()),
-  fetch('data/baserates.json').then(r => r.json()),
-]).then(([C, BR]) => bootWith(C, BR));
+fetch('data/companies.json').then(r => r.json()).then(bootWith);

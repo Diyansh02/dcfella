@@ -9,6 +9,17 @@ export function fileBase(name) {
   return `${n || 'Company'}_DCFella`;
 }
 
+// jsPDF is large and only the export needs it, so it loads when Make opens and not with every page.
+let loading = null;
+export function loadPdf() {
+  if (window.jspdf) return Promise.resolve();
+  return loading ||= new Promise((ok, no) => {
+    const s = document.createElement('script'); s.src = 'vendor/jspdf.umd.min.js'; s.onload = ok;
+    s.onerror = () => { s.remove(); loading = null; no(new Error('The PDF maker didn’t load. Check your connection, then try again.')); };
+    document.head.append(s);
+  });
+}
+
 // more: { cases, target, up, bars } adds a second page with the scenarios and the football field.
 export function exportTemplatePdf(inputs, result, sens, more = null) {
   const jspdfNS = window.jspdf;
@@ -230,7 +241,9 @@ export function exportTemplatePdf(inputs, result, sens, more = null) {
     ...E.sourceLines(inputs),
   ];
   for (const line of notes) {
-    cellText(line, 0, y, 10.5, { align: 'left', color: [55, 65, 81], size: 6.4, stroke: true, span: 7 });
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(6.4); // a line too long for the table is set a little smaller, so it stays inside
+    const size = 6.4 * Math.min(1, (CW - 14) / doc.getTextWidth(line));
+    cellText(line, 0, y, 10.5, { align: 'left', color: [55, 65, 81], size, stroke: true, span: 7 });
     y += 10.5;
   }
 
