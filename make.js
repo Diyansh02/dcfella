@@ -3,11 +3,13 @@ import { esc, pct, big, draw } from './viz.js';
 import { cloneCases, runCases, fieldBars, setChance, solve, CASES, CASE_NAMES } from './cases.js';
 import { fileBase } from './pdf-export.js';
 import { exportXlsx } from './xlsx.js';
-import { findCompany, findPrice, companyList, rate } from './lookup.js';
+import { findCompany, findPrice, companyList, rate, industry } from './lookup.js';
+import { prices, session, isFresh, nyTime } from './prices.js';
+import { findNumber, askKey, canFind, closeFind } from './find.js';
 
 export const DEFAULT_MAKE_INPUTS = {
   companyName: 'Sample Corp', startYear: 2025, rev: 17738.0, g: 0.08, ebitda: 0.25, da: 0.04, capex: 0.05, nwc: 0.01, tax: 0.21,
-  rf: 0.0498, erp: 0.045, beta: 1.05, kd: 0.058, dw: 0.15, g_tv: 0.025, mult: 12.0, debt: 4500.0, pref: 0.0, cash: 2200.0, shares: 500.0, price: 68.0, useExit: false, cases: null, from: null,
+  rf: 0.0498, erp: 0.045, beta: 1.05, kd: 0.058, dw: 0.15, g_tv: 0.025, mult: 12.0, debt: 4500.0, pref: 0.0, cash: 2200.0, shares: 500.0, price: 68.0, priceAt: null, useExit: false, cases: null, from: null,
 };
 
 const num = (v, d = 1) => !isFinite(v) ? 'N/A' : v < 0 ? `(${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })})` : v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -47,7 +49,7 @@ export const SHEETS = [
     walk: [['ebitda', 'left', 'Out of every dollar of sales, how much is left after running costs?'], ['tax', 'bottom', 'Then machines wear out, and tax takes a slice.'], ['nopat', 'right', 'Here’s profit after tax. The bar shows where each dollar went.']] },
   { id: 'cash', name: 'Cash', rows: [
     I('capex', 'New gear', 'p', 0, 0.6, 0.0025, 'As a part of sales. Called CapEx.'),
-    I('nwc', 'Extra stock on the shelf', 'p', -0.2, 0.3, 0.0025, 'As a part of sales. Called change in NWC.'),
+    I('nwc', 'Extra stock on the shelf', 'p2', -0.2, 0.3, 0.0025, 'As a part of sales. Called change in NWC.'),
     R('nopat', 'Profit after tax', yr('nopat'), 'Carried over from the Profit sheet.', []),
     R('daB', 'Add back wear', yr('da'), 'No cash left the box for it, so it comes back.', []),
     R('capexR', 'Less new gear', r => r.rows.map(x => -x.capex), 'Sales × new gear.', ['capex']),
@@ -108,16 +110,18 @@ const caseRows = i => [from('g'), from('ebitda'), from('beta'), i.useExit ? from
   { k: 'c_ps', kind: 'caseout', label: 'Worth of one share', f: 'd', words: 'The whole model, run again with the numbers in this column.', from: ['c_g', 'c_ebitda', 'c_beta', 'c_g_tv', 'c_mult'] },
   { k: 'target', kind: 'target', label: 'Weighted price', f: 'd', words: 'Each worth × its chance, added up. Analysts call it a price target.', from: ['c_ps', 'chance'], strong: 1 }];
 
-// Accepts 1,200  $45  8%  (300)  and small sums such as =17000*1.08
+// Accepts 1,200  $45  8%  (300)  and small sums such as =17000*1.08. Amounts in millions also take 478.83B, 900M, 4.78T and 1,200K.
+// In a percent cell, a division such as =171.49B/478.83B is already the share it means.
+const SCALE = { k: 1e-3, m: 1, b: 1e3, t: 1e6 };
 export function parseCell(raw, f) {
-  let t = String(raw).trim().replace(/^=/, '').replace(/[$,\s×]/g, ''); if (!t) return NaN;
-  const neg = /^\(([\d.]+)\)$/.exec(t); if (neg) t = '-' + neg[1];
+  const scaled = f === 'm' || f[0] === 'p'; let t = String(raw).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\u2212\u2013]/g, '-').trim().replace(/^=/, '').replace(/[$,\s×]/g, ''); if (!t) return NaN;
+  const neg = /^\(([\d.]+[kmbt]?)\)$/i.exec(t); if (neg) t = '-' + neg[1];
   let i = 0;
   const expr = () => { let v = term(); while (t[i] === '+' || t[i] === '-') v = t[i++] === '+' ? v + term() : v - term(); return v; };
   const term = () => { let v = unit(); while (t[i] === '*' || t[i] === '/') v = t[i++] === '*' ? v * unit() : v / unit(); return v; };
-  const unit = () => { if (t[i] === '-') { i++; return -unit(); } if (t[i] === '(') { i++; const v = expr(); if (t[i++] !== ')') return NaN; return v; } const m = /^\d*\.?\d+|^\d+\.?/.exec(t.slice(i)); if (!m) return NaN; i += m[0].length; let v = Number(m[0]); if (t[i] === '%') { i++; } return v; };
+  const unit = () => { if (t[i] === '-') { i++; return -unit(); } if (t[i] === '(') { i++; const v = expr(); if (t[i++] !== ')') return NaN; return v; } const m = /^\d*\.?\d+|^\d+\.?/.exec(t.slice(i)); if (!m) return NaN; i += m[0].length; let v = Number(m[0]); const u = scaled && /^[kmbt]/i.exec(t.slice(i)); if (u) { i++; v *= SCALE[u[0].toLowerCase()]; } if (t[i] === '%') { i++; } return v; };
   const v = expr(); if (i !== t.length) return NaN;
-  return f[0] === 'p' ? v / 100 : v;
+  return f[0] !== 'p' || (t.includes('/') && !/%|\*100\b/.test(t) && Math.abs(v) <= 1.5) ? v : v / 100;
 }
 
 let sheet = 0;
@@ -130,16 +134,38 @@ export function renderMake(view, ctx) {
     <header class="top"><h1 class="title" tabindex="-1">Make a DCF</h1><p class="reads" id="reads" role="status"></p>
       <div class="takes"><button type="button" class="btn" data-out="pdf">Export PDF</button><button type="button" class="btn quiet" data-out="xlsx">Export Excel</button></div></header>
     <div class="bench">
-      <section class="book" aria-label="Spreadsheet"><div class="fx"><output id="ref"></output><p id="fx"></p><input type="range" id="nudge" aria-label="Change this number" hidden></div><div class="gridwrap" id="grid"></div>
+      <section class="book" aria-label="Spreadsheet"><div class="fx"><output id="ref"></output><p id="fx"></p><button type="button" class="okay soft" id="find" hidden>Show me where</button><input type="range" id="nudge" aria-label="Change this number" hidden></div><div class="gridwrap" id="grid"></div>
         <div class="sheets" role="tablist" aria-label="Sheets">${SHEETS.map((s, i) => `<button type="button" role="tab" id="sheet-${i}" data-s="${i}">${s.name}</button>`).join('')}</div></section>
       <figure class="pic" data-guide-side><div id="pic"></div><figcaption id="cap"></figcaption></figure>
-    </div><p class="src from" id="from" hidden></p></div>`;
+    </div><div class="src from" id="from" hidden></div></div>`;
   const $ = id => view.querySelector('#' + id), grid = $('grid'), fx = $('fx'), nudge = $('nudge');
   const calc = () => { const i = getMake(); return [i, solve(i, E), E.templateSensitivity(i)]; };
   // one cell, one number: which one it reads, and what changes when it is typed over
   const valOf = (w, c, i) => w.kind === 'case' ? (c === 1 ? i : i.cases[CASES[c]])[w.key] : w.kind === 'chance' ? i.cases.p[c] : i[w.k];
-  const patchOf = (w, c, v, i) => w.kind === 'case' ? (c === 1 ? { [w.key]: v } : { cases: { ...i.cases, [CASES[c]]: { ...i.cases[CASES[c]], [w.key]: v } } }) : w.kind === 'chance' ? { cases: { ...i.cases, p: setChance(i.cases.p, c, v) } } : { [w.k]: v, ...(w.k === 'companyName' && v !== i.companyName ? { from: null } : {}) }; // a new name means these are no longer that company's filed numbers
+  // A new price also moves the starting guesses that were worked out from the old one, unless the reader has changed them.
+  const near = (v, n) => Math.round(v * 10 ** n) / 10 ** n;
+  const tame = b => near(Math.min(2.5, Math.max(0.3, b)), 2), wild = b => b > 2.5 || b < 0.3; // some debts (a car maker's loans to buyers) make the estimate useless, so it is held in a sensible range and says so
+  const priced = (i, price, how, beta) => {
+    const a = i.from?.auto, at = price > 0 ? { day: how.day, by: how.by, at: how.at || null, site: how.site || '' } : null, base = { price, priceAt: at }; if (!a || !(price > 0) || !(i.shares > 0)) return base;
+    const d = E.atPrice({ price, shares: i.shares, debt: i.debt, cash: i.cash, ebitda: a.ebitda, bu: a.bu, tax: i.tax }), own = beta || a.own || null, next = { beta: own || tame(d.beta), dw: near(d.wd, 3), mult: near(d.exitMult, 1) };
+    return { ...base, ...Object.fromEntries(Object.keys(next).filter(k => i[k] === a[k]).map(k => [k, next[k]])), from: { ...i.from, auto: { ...a, ...next, own, wild: !own && wild(d.beta) } } };
+  };
+  const patchOf = (w, c, v, i, site) => w.k === 'price' ? priced(i, v, { day: session(), by: 'you', site }) : w.kind === 'case' ? (c === 1 ? { [w.key]: v } : { cases: { ...i.cases, [CASES[c]]: { ...i.cases[CASES[c]], [w.key]: v } } }) : w.kind === 'chance' ? { cases: { ...i.cases, p: setChance(i.cases.p, c, v) } } : { [w.k]: v, ...(w.k === 'companyName' && v !== i.companyName ? { from: null } : {}) }; // a new name means these are no longer that company's filed numbers
   const shape = i => three() ? `${!!i.cases}${i.useExit}` : '';
+
+  const old = i => i.price > 0 && i.priceAt && !isFresh(i.priceAt.day);
+  async function freshPrice(again) { // the reader's own Finnhub key, for the company on the sheet
+    const f = getMake().from; if (!f?.t || !prices.ready()) return;
+    try { const p = await prices.quote(f.t, again), b = await prices.beta(f.t); if (!grid.isConnected || getMake().from?.t !== f.t) return; if (editing) { if (!again) return; finish(true); } commit(priced(getMake(), near(p.price, 2), { day: p.date, by: 'Finnhub', at: p.at }, b), !!again); if (again) guide.react('happy'); }
+    catch (e) { if (again && grid.isConnected) toast(e.message); }
+  }
+  const keyed = () => { if (!grid.isConnected) return; refresh(); if (prices.ready()) { guide.react('excited'); freshPrice(true); } };
+  const NAME = { ebitda: 'ebitdaM' }, placeOf = w => { const k = w.key || w.k; return NAME[k] || k; };
+  function find(w, c = 0) { // where this number lives on other sites, and a box to put it in
+    if (editing) finish(true); const i = getMake(), k = placeOf(w), cell = sel, amount = w.f === 'm' || w.f === 'd'; if (!canFind(k)) return;
+    findNumber({ k, t: i.from?.t || '', name: i.from?.name || i.companyName, label: w.label.replace(/ \((\$M|M|\$)\)$/, ''), was: amount ? valOf(w, c, i) : 0, money: w.f === 'm', parse: raw => read(w, raw), say: v => w.k === 'shares' ? big(v).replace('$', '') + ' shares' : w.f === 'm' ? big(v) : FMT[w.f](v),
+      auto: k === 'price' && i.from?.t && !prices.ready() ? keyed : null, back: () => { if (grid.isConnected && cell?.isConnected) cell.focus({ preventScroll: true }); }, use: (v, site) => { if (!grid.isConnected) return; commit(patchOf(w, c, v, getMake(), site)); guide.react('happy'); } });
+  }
 
   function commit(patch, remember = true) { if (remember) { undo.push(getMake()); if (undo.length > 60) undo.shift(); } saveMake({ ...getMake(), ...patch }); refresh(); }
 
@@ -177,7 +203,7 @@ export function renderMake(view, ctx) {
   function refresh() {
     const [i, r, sens] = calc(), s = sh();
     if (!editing && grid.dataset.shape !== shape(i)) { build(); if (!i.cases) refresh(); return; }
-    $('reads').textContent = s.head(i, r, col, sens, E); origin(i.from);
+    $('reads').textContent = s.head(i, r, col, sens, E); origin(i.from, i);
     grid.querySelectorAll('[data-y]').forEach((c, n) => { c.textContent = r.rows[n].year; });
     if (three()) grid.querySelectorAll('[data-still]').forEach(t => { const k = t.dataset.still; t.textContent = k === 'ps' ? usd(r.ps) : FMT[rowOf('c_' + k).f](i[k]); });
     const k3 = three() && runCases(i, E);
@@ -202,7 +228,7 @@ export function renderMake(view, ctx) {
 
   function bar() {
     if (!sel) return; const w = rowOf(sel.dataset.k), i = getMake(), c = Number(sel.dataset.c); $('ref').textContent = sel.dataset.ref;
-    fx.textContent = w.words ? '= ' + w.words : w.hint || '';
+    fx.textContent = w.words ? '= ' + w.words : (w.k === 'price' && old(i) ? `This price is from ${i.priceAt.day}, and the market has traded since. ` : '') + (w.hint || ''); $('find').hidden = !(sel.classList.contains('in') && canFind(placeOf(w)));
     nudge.hidden = !(sel.classList.contains('in') && w.step);
     if (!nudge.hidden) { const id = w.k + c, v = valOf(w, c, i), wide = w.hi > 5 && (w.key || w.k) !== 'mult' && w.k !== 'startYear'; const lo = wide ? 0 : w.lo, hi = wide ? Math.max(w.step * 10, nudge.dataset.k === id ? Number(nudge.max) : v * 2 || w.step * 100) : w.hi; nudge.dataset.k = id; nudge.min = lo; nudge.max = hi; nudge.step = wide ? Math.max(w.step / 100, Number((hi / 400).toPrecision(1))) : w.step; nudge.value = v; nudge.style.setProperty('--p', Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100)) + '%'); nudge.setAttribute('aria-valuetext', FMT[w.f](v)); nudge.setAttribute('aria-label', w.label); }
   }
@@ -247,17 +273,34 @@ export function renderMake(view, ctx) {
     const A = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
     if (A) { e.preventDefault(); move(...A); } else if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); edit(); } else if ((e.key === 'Backspace' || e.key === 'Delete') && sel.classList.contains('in')) { e.preventDefault(); edit(''); } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1 && /[\w$.(=\-]/.test(e.key) && sel.classList.contains('in')) { e.preventDefault(); edit(e.key); }
   });
+  $('find').addEventListener('pointerdown', e => e.preventDefault()); $('find').onclick = () => { if (sel) find(rowOf(sel.dataset.k), Number(sel.dataset.c)); };
   let nudging = false;
   nudge.addEventListener('input', () => { if (!nudging) { nudging = true; undo.push(getMake()); } commit(patchOf(rowOf(sel.dataset.k), Number(sel.dataset.c), Number(Number(nudge.value).toPrecision(8)), getMake()), false); });
   nudge.addEventListener('change', () => { nudging = false; });
   const keys = e => { if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !editing && undo.length) { e.preventDefault(); saveMake(undo.pop()); refresh(); } };
-  addEventListener('keydown', keys); ctx.onLeave(() => { if (editing) finish(true); removeEventListener('keydown', keys); });
+  addEventListener('keydown', keys); ctx.onLeave(() => { if (editing) finish(true); removeEventListener('keydown', keys); closeFind(); });
   const tabs = view.querySelector('.sheets'); tabs.onclick = e => { const b = e.target.closest('[data-s]'); if (b) open(Number(b.dataset.s)); };
   tabs.onkeydown = e => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d && SHEETS[sheet + d]) { open(sheet + d); $('sheet-' + sheet).focus(); } };
 
   // ---------- starting from a real company ----------
   function choices() { const all = companyList(), has = new Set(all.map(c => c.t)); return [...all, ...Object.values(S.C).filter(c => !has.has(c.t))].map(c => ({ t: c.t, name: S.C[c.t]?.name || c.name })).sort((a, z) => a.name.localeCompare(z.name)); }
   let looking = 0;
+  const growthOf = (c, ind, tax, price, mk) => E.defaults({ ...c, bu: ind.bu, tax, price }, mk.rf, mk.erp).g1;
+  // What lenders charge comes from how easily profit covers the interest. Some companies don't list their interest, and after a loss the rule gives rates no lender charges.
+  function lender(c, rf) {
+    const told = c.int > 0, owed = told ? c.int : c.debt * (rf + 0.0111), cover = owed > 0 ? c.ltm.ebit / owed : Infinity;
+    return { kd: rf + E.rating(Math.max(1.5, cover)).s, why: cover < 1.5 ? 'low' : !told && c.debt > 0 ? 'none' : '' };
+  }
+  // Reasons to distrust the answer, read from the numbers on the sheets, so each one goes away once it is dealt with.
+  function doubts(i) {
+    const ps = E.template(i).ps, m = i.ebitda - i.da, out = [];
+    if (m <= 0) out.push('It made a loss over these twelve months, and this model repeats that every year. Raise the profit margin if you expect it to recover.');
+    if (i.capex > 1.5 * i.da && i.capex > 0.02) out.push(`It spends ${i.da > 0 ? `${(i.capex / i.da).toFixed(1)} times as much on new gear as wears out` : 'a lot on new gear'}. This model keeps that up for good, which pulls the answer down. Lower it on the Cash sheet if you expect it to settle.`);
+    if (i.ebitda > 0 && i.debt > 8 * i.rev * i.ebitda) out.push('It owes a lot next to its profit. Some of that may belong to a lending business, like a car maker’s loans to buyers, and this kind of DCF doesn’t suit that.');
+    if (i.g > 0.2) out.push(`It is set to grow ${(i.g * 100).toFixed(0)}% every year for five years, because it grew fast before. Few companies keep that up.`);
+    if (ps < 0) out.push('An answer below zero doesn’t mean the shares are worthless. It means these guesses never pay back the debt.');
+    return out;
+  }
   function pick(box) {
     const raw = box.value.trim(); if (!raw) return; const low = raw.toLowerCase(), all = choices(), tag = /\(([A-Z0-9.\-]{1,10})\)$/.exec(raw)?.[1];
     const near = all.filter(c => c.name.toLowerCase().startsWith(low)), hit = all.find(c => c.t === tag || c.t === raw.toUpperCase() || c.name.toLowerCase() === low) || (near.length === 1 ? near[0] : null);
@@ -269,19 +312,26 @@ export function renderMake(view, ctx) {
   const yearly = t => { const c = S.C[t], l = c?.h.at(-1); return c && { ...c, asof: l.end, form: c.src.form, filed: c.src.filed, url: l.url || c.src.url, notes: [], ltm: { rev: l.rev, ebit: l.ebit, da: l.da || 0, capex: l.capex || 0 }, how: 'saved' }; };
   async function load(t) {
     const n = ++looking; guide.say(`Looking up ${S.C[t]?.name || t}.`, { at: 'left', mood: 'think' });
-    let c, price; try { c = await findCompany(t).catch(e => { const y = yearly(t); if (y) return y; throw e; }); price = await findPrice(t); } catch (e) { if (n === looking && grid.isConnected) { guide.say('That one didn’t work. Try another company, or type the numbers yourself.', { at: 'left', mood: 'oops' }); toast(e.message === 'missing' || e instanceof TypeError ? 'That lookup didn’t work. Try again, or type the numbers yourself.' : e.message); } return; }
+    let c, price, why; try { c = await findCompany(t).catch(e => { const y = yearly(t); if (y) return y; throw e; }); price = await findPrice(t); why = price?.why; if (why) price = null; } catch (e) { if (n === looking && grid.isConnected) { guide.say('That one didn’t work. Try another company, or type the numbers yourself.', { at: 'left', mood: 'oops' }); toast(e.message === 'missing' || e instanceof TypeError ? 'That lookup didn’t work. Try again, or type the numbers yourself.' : e.message); } return; }
     if (n !== looking || !grid.isConnected) return; if (editing) finish(true);
     // The market value on the 10-K cover stands in for a price only when setting the starting debt share and multiple.
-    const mk = rate(E), own = S.C[t], d = E.defaults({ ...c, bu: own?.bu ?? 1, tax: c.tax ?? 0.21, price: price ? price.price : c.float.v / c.shares }, mk.rf), l = c.ltm, q = (v, n) => Math.round(v * 10 ** n) / 10 ** n, part = (v, hi) => q(E.clamp(v / l.rev, 0, hi), 3), name = own?.name || c.name;
-    commit({ companyName: `${name} (${c.t})`.slice(0, 60), startYear: Number(c.asof.slice(0, 4)) + 1, rev: q(l.rev, 1), g: q(E.clamp(d.g1, -0.15, 0.45), 3), ebitda: part(l.ebit + l.da, 0.85), da: part(l.da, 0.25), capex: part(l.capex, 0.35), nwc: 0.01, tax: q(E.clamp(c.tax ?? 0.21, 0, 0.45), 3), rf: mk.rf, erp: d.detail.erp, beta: q(d.detail.beta, 2), kd: q(d.detail.kd, 3), dw: q(d.detail.wd, 3), g_tv: q(d.gT, 3), mult: q(d.exitMult, 1), debt: q(c.debt, 1), pref: 0, cash: q(c.cash, 1), shares: q(c.shares, 1), price: price ? q(price.price, 2) : 0, cases: null,
-      from: { name, asof: c.asof, form: c.form, filed: c.filed, url: c.url, live: c.how === 'live', why: String(c.why || '').slice(0, 160), rf: mk.rf, on: mk.on, price: price ? price.date : '', float: price ? '' : c.float.filed, beta: !own, notes: (c.notes || []).slice(0, 2) } });
+    const mk = rate(E), own = S.C[t], ind = industry(c.t) || { bu: own?.bu ?? 0.9, wc: 0.093, name: '', asof: 'January 2026' }, tax = Math.round(E.clamp(c.tax ?? 0.21, 0, 0.45) * 1000) / 1000, at = price ? price.price : c.float.v / c.shares, lend = lender(c, mk.rf), g = Math.round(E.clamp(growthOf(c, ind, tax, at, mk), -0.15, 0.45) * 1000) / 1000, d = E.defaults({ ...c, bu: ind.bu, tax, price: at }, mk.rf, mk.erp), m = E.atPrice({ price: at, shares: c.shares, debt: c.debt, cash: c.cash, ebitda: c.ltm.ebit + c.ltm.da, bu: ind.bu, tax }), l = c.ltm, q = (v, n) => Math.round(v * 10 ** n) / 10 ** n, part = (v, hi) => q(E.clamp(v / l.rev, 0, hi), 3), name = own?.name || c.name, auto = { bu: ind.bu, ebitda: q(l.ebit + l.da, 1), own: price?.beta || null, wild: !price?.beta && wild(m.beta), beta: price?.beta || tame(m.beta), dw: q(m.wd, 3), mult: q(m.exitMult, 1), kd: q(lend.kd, 4), lend: lend.why, nwc: q(ind.wc * g / (1 + g), 4), wc: ind.wc, wcOf: ind.wcName || '' };
+    commit({ companyName: `${name} (${c.t})`.slice(0, 60), startYear: Number(c.asof.slice(0, 4)) + 1, rev: q(l.rev, 1), g, ebitda: part(l.ebit + l.da, 0.85), da: part(l.da, 0.25), capex: part(l.capex, 0.35), nwc: auto.nwc, tax, rf: mk.rf, erp: mk.erp, beta: auto.beta, kd: auto.kd, dw: auto.dw, g_tv: q(d.gT, 3), mult: auto.mult, debt: q(c.debt, 1), pref: 0, cash: q(c.cash, 1), shares: q(c.shares, 1), price: price ? q(price.price, 2) : 0, priceAt: price ? { day: price.date, by: 'Finnhub', at: price.at, site: '' } : null, cases: null,
+      from: { t: c.t, name, auto, field: ind.name, fieldOn: ind.asof, erp: mk.erp, erpOn: mk.erpOn, asof: c.asof, form: c.form, filed: c.filed, url: c.url, live: c.how === 'live', why: String(c.why || '').slice(0, 160), rf: mk.rf, on: mk.on, float: c.float.filed, notes: (c.notes || []).slice(0, 2) } });
     const say = `${name} is loaded: twelve months to ${c.asof}.`;
-    guide.say(price ? `${say} The price is from ${price.date}. Change anything you disagree with.` : `${say} I don’t have share prices, so type today’s on the Worth sheet.`, { at: 'right', mood: 'happy', actions: [{ label: 'Next', fn: () => { walk = 1; tour(); } }] });
+    const next = { label: 'Next', fn: () => { walk = 1; tour(); } };
+    guide.say(price ? `${say} The share price is $${price.price.toFixed(2)}, from ${price.date}. Change anything you disagree with.` : `${say} ${why ? `${why} ` : ''}Only today’s share price is missing.`, { at: 'right', mood: 'happy', actions: price ? [next] : [{ label: 'Add the price', fn: () => find(SHEETS.find(x => x.id === 'worth').rows.find(x => x.k === 'price')) }, next] });
   }
   // Under the sheet: where these numbers came from, and which ones are only starting guesses.
-  function origin(f) {
-    const p = $('from'); p.hidden = !f; if (!f) return; const link = document.createElement('a'); link.textContent = `SEC ${f.form}`; if (/^https:\/\/www\.sec\.gov\//.test(f.url)) link.href = f.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
-    p.replaceChildren(`${f.name}: twelve months to ${f.asof}, from its `, link, ` filed ${f.filed}${f.live ? ', looked up just now' : f.why ? ` (saved copy, because the live lookup failed: ${f.why.replace(/\.$/, '')})` : ''}. 10-year Treasury rate: ${(f.rf * 100).toFixed(2)}% on ${f.on}. ${f.price ? `Share price: ${f.price}.` : 'Share price: yours to type.'} Anything you change is yours, not the SEC’s. Starting guesses to check: growth (from its past), working capital, ${f.beta ? 'beta (1.0 before debt), ' : 'beta, '}and the debt share and selling price${f.float ? `, which use the market value in its yearly report filed ${f.float}` : ''}.${f.notes.length ? ` Also check: ${f.notes.join(' ')}` : ''}`);
+  function origin(f, i) {
+    const p = $('from'); p.hidden = !f; if (!f) return; const key = JSON.stringify([f, i.price, i.priceAt, i.beta, i.nwc, i.kd, i.g, i.ebitda, i.da, i.capex, i.debt, i.cash, i.shares, i.rev, i.tax, i.dw, i.g_tv, i.mult, i.useExit, i.rf, i.erp, i.pref, prices.ready(), session()]); if (p.dataset.now === key) return; p.dataset.now = key; const link = document.createElement('a'); link.textContent = `SEC ${f.form}`; if (/^https:\/\/www\.sec\.gov\//.test(f.url)) link.href = f.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    const a = f.auto, w = i.priceAt, make = (tag, cls, ...kids) => { const x = document.createElement(tag); if (cls) x.className = cls; x.append(...kids); return x; }, late = old(i), was = p.querySelector('details')?.open;
+    const tell = make('span', late ? 'old' : '', !(i.price > 0) ? 'Share price: not filled in yet.' : !w ? 'Share price: typed by you, with no date.' : `Share price: ${usd(i.price)}${w.by === 'you' ? `, typed by you${w.site ? ` from ${w.site}` : ''} for ${w.day}` : ` from Finnhub, ${w.at ? nyTime(new Date(w.at)) : w.day}`}.${late ? ' The market has traded since, so check it again.' : ''}`);
+    const b = make('button', 'link', prices.ready() ? 'Refresh the price' : 'Fill in prices for me'); b.type = 'button'; b.onclick = () => prices.ready() ? freshPrice(true) : askKey(keyed);
+    const beta = !a ? 'Beta: a starting guess.' : i.beta !== a.beta ? 'Beta: yours.' : a.own ? 'Beta: measured by Finnhub.' : `Beta: NYU Stern’s average for ${f.field ? `its industry, ${f.field}` : 'the whole market'}, ${f.fieldOn}, plus the effect of its own debt.${a.wild ? ` Check this one: its debt makes the estimate unreliable, so it is held at ${a.beta}. Click it on the Rate sheet and press “Show me where” to look up the real one.` : ''}`;
+    const rows = [`Safe rate: the US Treasury’s 10-year rate, ${(f.rf * 100).toFixed(2)}% on ${f.on}.`, f.erpOn && `Extra for owning stocks: ${(f.erp * 100).toFixed(2)}%, worked out by NYU Stern on ${f.erpOn}.`, beta, f.fieldOn && (a?.kd != null && i.kd !== a.kd ? 'What lenders charge: yours.' : `What lenders charge: the safe rate plus NYU Stern’s January 2026 extra for a company that can cover its interest this well.${a?.lend === 'low' ? ' Check this one: its profit barely covers its interest, or doesn’t, so the rule stops working and the rate is held at a B rating.' : a?.lend === 'none' ? ' Its filing doesn’t give interest as one number, so I estimated it from its debt.' : ''}`), `Debt share and selling price: worked out from ${i.price > 0 || !f.float ? 'the share price' : `the market value in its yearly report filed ${f.float}, until you add a price`}.`, a?.wc == null || i.nwc !== a.nwc ? 'Extra stock: yours.' : `Extra stock: ${a.wcOf ? `companies in ${a.wcOf}` : 'companies outside finance'} keep about ${(a.wc * 100).toFixed(1)}% of sales tied up (NYU Stern, ${f.fieldOn}), applied to the sales it adds each year.`, 'Growth: a starting guess from its past. This one is your call.', ...f.notes.map(n => `Check: ${n}`), 'Anything you change is yours, not the SEC’s.'].filter(Boolean);
+    const warn = doubts(i), more = make('details', '', make('summary', '', 'Where the other numbers come from'), make('ul', '', ...rows.map(r => make('li', '', r)))); more.open = !!was;
+    p.replaceChildren(make('p', '', `${f.name}: twelve months to ${f.asof}, from its `, link, ` filed ${f.filed}${f.live ? ', looked up just now' : f.why ? ` (saved copy, because the live lookup failed: ${f.why.replace(/\.$/, '')})` : ''}. `, tell, ' ', ...(f.t ? [b] : [])), ...(warn.length ? [make('div', 'doubt', make('p', '', 'Before you trust this answer:'), make('ul', '', ...warn.map(w => make('li', '', w))))] : []), more);
   }
   function exportNow(kind) {
     const [i, r, s] = calc(), k = runCases(i, E), more = k && { cases: k.list, target: k.target, up: k.up, bars: fieldBars(i, E) };
@@ -295,12 +345,12 @@ export function renderMake(view, ctx) {
   function reset() { commit({ ...DEFAULT_MAKE_INPUTS }); open(0); toast('Back to the sample company. Press ⌘Z to undo.'); }
   const MOOD = { sales: 'happy', profit: '', cash: 'think', rate: 'think', later: 'wow', worth: 'proud', whatif: 'worried', cases: 'think' };
   function tour(mood) {
-    const again = { label: 'Copy the model again', fn: clone }, over = { label: 'Start over', fn: reset };
+    const again = { label: 'Copy the model again', fn: clone }, over = { label: 'Start over', fn: reset }, key = { label: 'Prices for me', fn: () => askKey(keyed) };
     if (three() && !getMake().cases) return guide.say('Want me to copy your model into a bad year, a fair one and a great one?', { at: 'left', mood: 'think', menu: [over], actions: [{ label: 'Make three cases', fn: clone }] });
     const w = sh().walk[walk]; if (!w) return; const lastStep = walk === sh().walk.length - 1, end = lastStep && sheet === SHEETS.length - 1;
     if (w[0]) select(grid.querySelector(`td[data-k="${w[0]}"]`), false);
-    guide.say(w[2], { at: w[1], mood: typeof mood === 'string' ? mood : walk ? '' : MOOD[sh().id], menu: three() ? [again, over] : [over], actions: end ? [{ label: 'Export PDF', fn: () => exportNow('pdf') }, { label: 'Export Excel', fn: () => exportNow('xlsx') }] : [{ label: lastStep ? `Go to ${SHEETS[sheet + 1].name}` : 'Next', fn: () => { if (lastStep) open(sheet + 1); else { walk++; tour(); } } }] });
+    guide.say(w[2], { at: w[1], mood: typeof mood === 'string' ? mood : walk ? '' : MOOD[sh().id], menu: three() ? [again, key, over] : [key, over], actions: end ? [{ label: 'Export PDF', fn: () => exportNow('pdf') }, { label: 'Export Excel', fn: () => exportNow('xlsx') }] : [{ label: lastStep ? `Go to ${SHEETS[sheet + 1].name}` : 'Next', fn: () => { if (lastStep) open(sheet + 1); else { walk++; tour(); } } }] });
   }
   function open(n) { if (editing) finish(true); sheet = n; walk = 0; col = 0; $('pic').innerHTML = ''; $('pic').className = ''; delete $('pic').dataset.t; build(); refresh(); tour(); }
-  open(sheet);
+  open(sheet); { const i = getMake(); if (i.priceAt?.by === 'Finnhub' && (old(i) || Date.now() - (i.priceAt.at || 0) > 6e5)) freshPrice(); }
 }

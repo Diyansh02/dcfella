@@ -14,11 +14,19 @@ Learn what a business is worth, then work it out yourself. DCFella teaches the d
 - **Company figures in Make:** the latest twelve months for about 600 US companies, from [SEC EDGAR](https://www.sec.gov/edgar). They are a saved copy with its dates shown under the sheet and a link to the filing. The Mac app can look them up live.
 - **10-year Treasury rate:** the [US Treasury](https://home.treasury.gov/), collected with the company figures.
 - **Learn, Master and the daily call:** yearly reports of 53 of those companies, a fixed set so the lessons don't shift.
-- **Share price:** you type it. Free price feeds don't allow their data to be republished, so none is included.
-- **Starting debt share and exit multiple:** these need a market value, so they begin from the public float printed on the 10-K cover. It leaves out insiders' shares and can be over a year old. Growth, beta and working capital are starting guesses too. Check them all and change them.
-- **Any other company:** type its numbers. Banks and insurers are mostly missing, because this kind of DCF doesn't suit them.
+- **Equity risk premium, beta, credit spread and working capital:** from [Aswath Damodaran's free data](https://pages.stern.nyu.edu/~adamodar/New_Home_Page/home.htm) at NYU Stern. The premium is his newest monthly figure. Beta is his yearly average for the company's industry before debt, adjusted for the company's own debt. Working capital is his yearly average for the industry, applied to the sales a company adds. Lenders and insurers use the market average. Where these rules break down, such as after a loss, the number is held in a sensible range and the page says so. With a Finnhub key, the company's own measured beta is used instead.
+- **Share price:** your own free Finnhub key, or typed by you. See below.
+- **Starting debt share and exit multiple:** worked out from the share price. Until there is one, they use the public float printed on the 10-K cover, which leaves out insiders' shares and can be over a year old. Growth comes from the company's past and is a starting guess. Check them all and change them. The page lists reasons to distrust an answer, such as a loss or unusually heavy spending.
+- **Any other company:** type its numbers, with a guide to where each one is. Banks and insurers are mostly missing, because this kind of DCF doesn't suit them.
 
 Your inputs stay in your browser. There is no account and no tracking. Fonts load from Google Fonts.
+
+## Share prices
+Free price feeds don't allow their prices to be republished, so none is stored here. Two ways to fill them in:
+- **By themselves:** press "Fill in prices for me" and paste your own free [Finnhub](https://finnhub.io/register) key. It is saved in your browser (`localStorage`) and sent to finnhub.io only. DCFella and CCAlly share it, because they live at the same web address. "Forget my key" removes it. Finnhub's [terms](https://finnhub.io/terms-of-service) limit its plans to personal use, so don't republish its prices.
+- **By hand:** press "Show me where" on any number. It says what the number means, opens the right page on Yahoo Finance, Finviz or TradingView, names the line to look for, and reads what you paste, such as `478.83B`. These sites are only linked to. Nothing is collected from them.
+
+A price from before the latest trading day is marked as old.
 
 ## Run it
 ```bash
@@ -35,7 +43,7 @@ npm run mac
 
 That builds `dist/DCFella.app` using Apple's free Command Line Tools (`xcode-select --install`). In **DCFella > Data Settings** you can add:
 - **Your email:** turns on live SEC lookups. The SEC asks every program for one, and it goes to sec.gov only.
-- **Your own Finnhub key (optional):** fills in share prices. It is kept in the Mac's Keychain and goes to finnhub.io only. Finnhub's free plan is described as personal use only, so check its terms.
+- **Your own Finnhub key (optional):** fills in share prices. It is kept in the Mac's Keychain and goes to finnhub.io only.
 
 Without either, the app works from the saved figures and you type prices. It runs in Apple's sandbox, and the pages can't see the email or the key.
 
@@ -46,7 +54,7 @@ There is nothing to install. With Node 21.2 or newer:
 |---|---|
 | `npm run build` | Rebuilds `app.bundle.js`. Run it after changing any `.js` or data file. |
 | `npm test` | Checks the maths, recalculates every Excel formula, and checks the collected data. |
-| `SEC_CONTACT=you@example.com npm run data -- 600` | Collects the SEC figures and the Treasury rate again. SEC asks for a contact email. |
+| `SEC_CONTACT=you@example.com npm run data -- 600` | Collects the SEC, Treasury and NYU Stern figures again. SEC asks for a contact email. |
 | `npm run mac` | Builds the Mac app. |
 
 A GitHub Action can collect the data every weekday. It stays off until the repository has a secret named `SEC_CONTACT`.

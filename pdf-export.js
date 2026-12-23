@@ -1,6 +1,8 @@
 // Exact single-page Letter PDF export matching the attached DCF Excel template layout (rows B2–H86).
 // Uses vendored jsPDF (Helvetica sans-serif — zero pixel fonts!).
 
+import * as E from './engine.js';
+
 // "Apple (AAPL)" becomes "Apple", so the files are called Apple_DCFella.pdf and Apple_DCFella.xlsx.
 export function fileBase(name) {
   const n = String(name || '').replace(/\s*\([^)]*\)\s*$/, '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').trim().replace(/\s+/g, '_').replace(/^[._]+|[._]+$/g, '');
@@ -43,7 +45,7 @@ export function exportTemplatePdf(inputs, result, sens, more = null) {
   const WHITE = [255, 255, 255];
 
   let y = 26;
-  const RH = 11.4; // compact crisp row height so all rows B2–H86 sit on 1 clean Letter page
+  const RH = 10; // compact crisp row height so all rows B2–H86 sit on 1 clean Letter page
 
   function rectCell(x, top, w, h, fill = null, stroke = true) {
     if (fill) {
@@ -105,7 +107,7 @@ export function exportTemplatePdf(inputs, result, sens, more = null) {
   doc.setFontSize(8.5);
   doc.setTextColor(70, 80, 95);
   doc.text('Discounted Cash Flow Analysis  |  ($ in millions)', M, y + 8);
-  const stamp = `Generated ${new Date().toISOString().slice(0, 10)}  ·  DCFella`;
+  const stamp = `Generated ${new Date().toLocaleDateString('en-CA')}  ·  DCFella`;
   doc.text(stamp, M + CW, y + 8, { align: 'right' });
   y += 14;
 
@@ -222,11 +224,10 @@ export function exportTemplatePdf(inputs, result, sens, more = null) {
   y += 6;
 
   // Row 78: INSTRUCTIONS & COLOR LEGEND
-  sectionBanner('INSTRUCTIONS & COLOR LEGEND');
+  sectionBanner('SOURCES & COLOR LEGEND');
   const notes = [
-    'Blue values = inputs entered (assumptions, balance sheet items, share price)   |   Yellow cells = key base revenue & base-case sensitivity cell   |   Black = formulas',
-    'Step 1: Enter company name & base-year revenue   |   Step 2: Set growth, margin, D&A, CapEx, NWC & tax assumptions   |   Step 3: Set WACC inputs',
-    'Step 4: Enter balance sheet bridge items (Debt, Preferred, Cash, Shares, Price)   |   Step 5: Review sensitivity table (yellow = base case)',
+    'Blue values = inputs entered (assumptions, balance sheet items, share price)   |   Yellow cells = key base revenue & base-case sensitivity cell   |   Black = formulas   |   For learning, not investment advice',
+    ...E.sourceLines(inputs),
   ];
   for (const line of notes) {
     cellText(line, 0, y, 10.5, { align: 'left', color: [55, 65, 81], size: 6.4, stroke: true, span: 7 });
@@ -261,7 +262,7 @@ export function exportTemplatePdf(inputs, result, sens, more = null) {
     row('WACC', c => fmtPct(c.r.wacc)); row('Year 5 Free Cash Flow', c => fmtNum(c.r.rows[4].fcf)); row('Enterprise Value', c => fmtNum(c.r.ev)); row('Equity Value', c => fmtNum(c.r.eq));
     row('Implied Share Price', c => fmtUsd(c.r.ps), { bold: true, fill: GRAY_SUB });
     if (price) row('Upside / (Downside)', c => fmtPct(c.r.up), { color: c => (c.r.up >= 0 ? [22, 110, 68] : [170, 46, 40]) });
-    y += 6; box('Probability-Weighted Target Price', 0, 24, { bold: true, color: WHITE, fill: NAVY, size: 10.5 }); box(fmtUsd(target) + (price && isFinite(up) ? `   (${up >= 0 ? '+' : ''}${fmtPct(up)} vs. ${fmtUsd(price)} today)` : ''), 1, 24, { w: 330, bold: true, fill: YELLOW, size: 10.5 }); y += 42;
+    y += 6; box('Probability-Weighted Target Price', 0, 24, { bold: true, color: WHITE, fill: NAVY, size: 10.5 }); box(fmtUsd(target) + (price && isFinite(up) ? `   (${up >= 0 ? '+' : ''}${fmtPct(up)} vs. ${fmtUsd(price)}${inputs.priceAt ? ` on ${inputs.priceAt.day}` : ''})` : ''), 1, 24, { w: 330, bold: true, fill: YELLOW, size: 10.5 }); y += 42;
 
     banner('FOOTBALL FIELD  -  Implied Share Price by Method'); y += 34;
     const all = [...bars.flatMap(b => [b.lo, b.hi]), ...(price ? [price] : []), ...(isFinite(target) ? [target] : [])], lo0 = Math.min(...all), hi0 = Math.max(...all), pad = (hi0 - lo0 || Math.abs(hi0) || 1) * 0.12;
@@ -276,7 +277,7 @@ export function exportTemplatePdf(inputs, result, sens, more = null) {
       doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(...TXT_BLACK); doc.text(b.long, M + 2, cy - 1); doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(70, 80, 95); doc.text(`${fmtUsd(b.lo)} to ${fmtUsd(b.hi)}`, M + 2, cy + 10);
     });
     const mark = (v, t, color, above) => { const x = sx(v); doc.setDrawColor(...color); doc.setLineWidth(1.3); doc.setLineDashPattern(above ? [4, 3] : [], 0); doc.line(x, top - 8, x, bot); doc.setLineDashPattern([], 0); doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5); doc.setTextColor(...color); const w = doc.getTextWidth(t); doc.text(t, Math.max(M, Math.min(M + CW - w, x - w / 2)), above ? top - 21 : top - 11); };
-    if (price) mark(price, `Price today ${fmtUsd(price)}`, [170, 46, 40], true);
+    if (price) mark(price, `Price${inputs.priceAt ? ` on ${inputs.priceAt.day}` : ''} ${fmtUsd(price)}`, [170, 46, 40], true);
     if (isFinite(target)) mark(target, `Weighted target ${fmtUsd(target)}`, [22, 110, 68], false);
     y = bot + 34; doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(90, 98, 110);
     doc.text(['White tick = base case for each method. The base case is the model on page 1. Bear and bull change only the blue rows above.', 'For learning, not investment advice.'], M, y, { lineHeightFactor: 1.5 });

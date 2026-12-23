@@ -1,15 +1,18 @@
 // Where company figures come from. The website reads SEC figures collected ahead of time in data/.
-// The Mac app can also ask the SEC live, and fill in the price if the reader has added their own Finnhub key.
+// The Mac app can also ask the SEC live. Prices come from the reader's own Finnhub key, in either place.
 import { fromSec, usable } from './sec/company.js';
 import { latest } from './sec/edgar.js';
 import { statementPages, readStatement } from './sec/statements.js';
 import { native } from './native.js';
+import { prices } from './prices.js';
 
-let index = null;
+let index = null, fields = null;
 const json = async url => { const r = await fetch(url); if (!r.ok) throw new Error('missing'); return r.json(); };
-export async function startLookup() { if (location.protocol === 'file:') return null; try { index = await json('data/index.json'); } catch { index = null; } return index; }
+export async function startLookup() { await prices.start(); if (location.protocol === 'file:') return null; [index, fields] = await Promise.all(['data/index.json', 'data/industry.json'].map(f => json(f).catch(() => null))); return index; }
 export const companyList = () => index?.list || [];
-export const rate = E => index?.market || { rf: E.RF, on: '2026-12-18' };
+export const rate = E => ({ rf: E.RF, on: '2026-12-18', erp: E.ERP, erpOn: '2026-12-01', ...index?.market });
+// How bumpy its industry is before debt, and how much of its sales sit in stock and unpaid bills: NYU Stern's yearly averages. Companies it doesn't list, and lenders and insurers, get the average outside finance.
+export const industry = t => { if (!fields) return null; const g = fields.of[t]; const bu = fields.beta[g] ?? null, wc = fields.wc[g] ?? null; return { bu: bu ?? fields.market, wc: wc ?? fields.wcMarket, name: bu == null ? '' : fields.groups[g], wcName: wc == null ? '' : fields.groups[g], asof: fields.asof }; };
 
 async function live(t) {
   let hit = companyList().find(c => c.t === t);
@@ -28,4 +31,4 @@ export async function findCompany(t) {
   if (companyList().some(c => c.t === t)) return { ...await json(`data/c/${encodeURIComponent(t)}.json`), how: 'saved', why: why?.message || '' };
   throw why || new Error(`${t} isn’t in the free SEC set. Type its numbers instead.`);
 }
-export async function findPrice(t) { if (!(await native.status()).finnhub) return null; try { const q = await native.quote(t); return q.price > 0 ? q : null; } catch { return null; } }
+export async function findPrice(t) { if (!prices.ready()) return null; try { const [q, beta] = await Promise.all([prices.quote(t), prices.beta(t)]); return { ...q, beta }; } catch (e) { return { why: e.message }; } }

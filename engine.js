@@ -1,16 +1,23 @@
 // DCFella valuation engine. All money in $ millions, rates as decimals.
 
-export const ERP = 0.045;      // equity risk premium (editable in the app)
+export const ERP = 0.0462;     // equity risk premium: Damodaran, NYU Stern, 1 Dec 2026 (the site uses the newest one it has collected)
 export const RF = 0.0498;      // 10-yr US Treasury, 18 Dec 2026
 export const RF_DATE = '18 Dec 2026';
 
-// Synthetic rating from interest coverage (large-firm table, after Damodaran)
-const SPREADS = [[8.5,'AAA',0.006],[6.5,'AA',0.008],[5.5,'A+',0.010],[4.25,'A',0.011],[3,'A-',0.013],[2.5,'BBB',0.017],
-  [2.25,'BB+',0.023],[2,'BB',0.028],[1.75,'B+',0.035],[1.5,'B',0.043],[1.25,'B-',0.052],[0.8,'CCC',0.085],[-1e9,'D',0.13]];
+// Synthetic rating from interest coverage: Damodaran's large-firm table, NYU Stern, January 2026
+const SPREADS = [[8.5,'AAA',0.004],[6.5,'AA',0.0055],[5.5,'A+',0.007],[4.25,'A',0.0078],[3,'A-',0.0089],[2.5,'BBB',0.0111],
+  [2.25,'BB+',0.0138],[2,'BB',0.0184],[1.75,'B+',0.0275],[1.5,'B',0.0321],[1.25,'B-',0.0509],[0.8,'CCC',0.0885],[0.65,'CC',0.1261],[0.2,'C',0.16],[-1e9,'D',0.19]];
 export function rating(coverage){
-  if(!isFinite(coverage)) return {r:'AAA',s:0.006};
+  if(!isFinite(coverage)) return {r:'AAA',s:0.004};
   for(const [c,r,s] of SPREADS) if(coverage>=c) return {r,s};
-  return {r:'D',s:0.13};
+  return {r:'D',s:0.19};
+}
+
+// The three starting guesses that move with the share price: beta after debt, the debt share, and a selling price in year five.
+export function atPrice({price, shares, debt, cash, ebitda, bu, tax}){
+  const mcap = Math.max(1, price*shares), de = debt/mcap, ev = mcap+debt-cash;
+  const cur = ebitda>0 ? clamp(ev/Math.max(1,ebitda), 4, 40) : 14;
+  return {mcap, de, ev, curEvEbitda: cur, beta: bu*(1+(1-tax)*de), wd: debt/(debt+mcap), exitMult: round(clamp(cur*0.85, 8, 20), 1)};
 }
 
 const sum=a=>a.reduce((x,y)=>x+y,0);
@@ -341,6 +348,15 @@ export function dcfCsv(c, a, res){
 }
 
 // ---------- Your Excel template, exactly ----------
+// Plain lines for the exported files: how old the numbers are and who they came from.
+export function sourceLines(i){
+  const f = i.from, w = i.priceAt, out = [];
+  if (i.price > 0) out.push(w ? `Share price: ${w.day}, ${w.by === 'you' ? `typed in${w.site ? ` from ${w.site}` : ''}` : 'from Finnhub, for personal use only'}.` : 'Share price: typed in, with no date.');
+  if (f) out.push(`Company figures: twelve months to ${f.asof}, from SEC ${f.form} filed ${f.filed}. Any of them may have been changed by hand since.`);
+  if (f?.on) out.push(`Starting rates: US Treasury 10-year, ${f.on}${f.erpOn ? `. NYU Stern equity risk premium, ${f.erpOn}, and industry averages, ${f.fieldOn}` : ''}. Growth is a guess.`);
+  return out;
+}
+
 // i: {companyName?, startYear?, rev, g, ebitda, da, capex, nwc, tax, rf, erp, beta, kd, dw, g_tv, mult, debt, pref, cash, shares, price, useExit}
 export function template(i){
   const startYear = Math.round(Number(i.startYear) || 2025);

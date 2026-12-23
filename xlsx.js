@@ -61,7 +61,7 @@ export function buildWorkbook(i, E) {
   put(d, 'A' + h, 'WACC \\ g', null, { b: 1, color: 'FFFFFF', fill: '595959' }); C.forEach((c, k) => put(d, c + h, sens.cols[k], A('g_tv') + off(k), { nf: F.p2, b: 1, color: 'FFFFFF', fill: '595959' })); n++;
   const net = `-${A('debt')}-${A('pref')}+${A('cash')}`; at.g0 = n;
   steps.forEach((_, a) => { put(d, 'A' + n, sens.rows[a], A('wacc') + off(a), { nf: F.p2, b: 1, fill: GRAY, al: 'left' }); C.forEach((c, b) => { const w = `$A${n}`, g = `${c}$${h}`; put(d, c + n, isFinite(sens.grid[a][b]) ? sens.grid[a][b] : 'N/A', `IFERROR(IF(${w}>${g},(NPV(${w},${all('fcf')})*(1+${w})^0.5+$G$${at.fcf}*(1+${g})/(${w}-${g})/(1+${w})^5${net})/${A('shares')},"N/A"),"N/A")`, { nf: F.d, al: 'right', b: a === 2 && b === 2, fill: a === 2 && b === 2 ? 'FFFF00' : null }); }); n++; });
-  n++; put(d, 'A' + n, 'Made with DCFella. For learning, not investment advice.', null, { color: '7F7F7F' });
+  n++; for (const t of [...E.sourceLines(i), 'Made with DCFella. For learning, not investment advice.']) put(d, 'A' + n++, t, null, { color: '7F7F7F' });
   const sheets = [{ name: 'DCF', cols: [54, 14, 13, 13, 13, 13, 13], cells: d }];
 
   const k = runCases(i, E); if (!k) return sheets;
@@ -82,7 +82,7 @@ export function buildWorkbook(i, E) {
   line('ps', 'Implied Share Price', 'd', c => c.r.ps, c => `IF(${D('shares')}>0,${at2('eq', c)}/${D('shares')},0)`, { b: 1, fill: GRAY });
   line('up', 'Upside / (Downside)', 'p', c => c.r.up, c => `IF(AND(${D('price')}>0,${D('shares')}>0),${at2('ps', c)}/${D('price')}-1,0)`); n++;
   const solo = (label, fmt, v, f, s) => { put(o, 'A' + n, label, null, { b: 1 }); put(o, 'B' + n, v, f, { nf: F[fmt], b: 1, ...s }); n++; };
-  const T = n; solo('Probability-Weighted Target Price', 'd', k.target, `SUMPRODUCT(B${P.p}:D${P.p},B${P.ps}:D${P.ps})`, { fill: 'FFFF00' }); solo('Target vs. price today', 'p', i.price > 0 ? k.up : 0, `IF(${D('price')}>0,B${T}/${D('price')}-1,0)`); n++;
+  const T = n; solo('Probability-Weighted Target Price', 'd', k.target, `SUMPRODUCT(B${P.p}:D${P.p},B${P.ps}:D${P.ps})`, { fill: 'FFFF00' }); solo('Target vs. share price', 'p', i.price > 0 ? k.up : 0, `IF(${D('price')}>0,B${T}/${D('price')}-1,0)`); n++;
   bar(o, 'FOOTBALL FIELD: Implied Share Price', 'D'); ['Method', 'Low', 'Base', 'High'].forEach((t, a) => put(o, 'ABCD'[a] + n, t, null, { b: 1, fill: GRAY, al: a ? 'right' : 'left' })); n++;
   const grid = `DCF!$B$${at.g0}:$F$${at.g0 + 4}`, ps = `B${P.ps}:D${P.ps}`, ex = s => `IF(${D('shares')}>0,(${D('npv')}+DCF!$G$${at.ebitdaR}*MAX(0,${D('mult')}${s})/(1+${D('wacc')})^5-${D('debt')}-${D('pref')}+${D('cash')})/${D('shares')},0)`;
   const forms = { cases: [`MIN(${ps})`, `C${P.ps}`, `MAX(${ps})`], grid: [`MIN(${grid})`, `DCF!$D$${at.g0 + 2}`, `MAX(${grid})`], exit: [ex('-2'), ex(''), ex('+2')] };

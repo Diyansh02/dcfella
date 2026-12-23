@@ -19,5 +19,14 @@ for (const { t } of ix.list) {
   const d = E.defaults({ ...c, bu: 1, tax: c.tax ?? 0.21, price: c.float.v / c.shares }, ix.market.rf); if (![d.g1, d.gT, d.exitMult, d.detail.beta, d.detail.kd, d.detail.wd].every(Number.isFinite)) say(t, 'the model cannot start from it');
   for (const o of old[t]?.h || []) { const n = c.h.find(x => x.end === o.end); if (!n) continue; checked++; if (near(n.rev, o.rev, 0.02) && (n.ebit == null || o.ebit == null || near(n.ebit, o.ebit, 0.05))) matched++; else if (process.argv[2] === '-v') console.log(`differs ${t} ${o.end}: sales ${o.rev} now ${n.rev}, profit ${o.ebit} now ${n.ebit}`); }
 }
+// the sourced guesses, the numbers people copy from other sites, and which day a price belongs to
+{
+  const { parseCell } = await import('../make.js'), { session } = await import('../prices.js'), ind = read('industry.json'), same = (raw, f, want) => { const v = parseCell(raw, f); if (!(Object.is(v, want) || Math.abs(v - want) < 1e-6)) say('typing', `${raw} read as ${v}, not ${want}`); };
+  same('478.83B', 'm', 478830); same('80,111,000K', 'm', 80111); same('=171.49B/478.83B', 'p', 171.49 / 478.83); same('=(171.49B-158.06B)/478.83B', 'p', 13.43 / 478.83); same('=94.48B/(94.48B+4.78T)', 'p', 94480 / 4874480); same('=27,062/159,237', 'p', 27062 / 159237); same('8', 'p', 0.08); same('8%', 'p', 0.08); same('=5.02+0.55', 'p2', 0.0557); same('=1/2*100', 'p', 0.5); same('35.81', 'p', 0.3581); same('−5', 'p', -0.05); same('341.54', 'd', 341.54); same('341B', 'd', NaN); same('1.07', 'x', 1.07);
+  if (ind.groups.length !== ind.beta.length || !ind.beta.every(b => b === null || (b > 0 && b < 3)) || !(ind.market > 0.5 && ind.market < 1.5) || ind.wc?.length !== ind.groups.length || !ind.wc.every(w => w === null || Math.abs(w) <= 1) || !(ind.wcMarket > 0)) say('industry', 'betas out of shape'); const known = ix.list.filter(c => ind.of[c.t] != null).length; if (known < ix.list.length * 0.9) say('industry', `only ${known} companies placed`);
+  if (ix.market.erp != null && !(ix.market.erp > 0.02 && ix.market.erp < 0.1 && /^\d{4}-\d\d-\d\d$/.test(ix.market.erpOn))) say('market', 'stock premium out of shape');
+  const a = E.atPrice({ price: 100, shares: 10, debt: 250, cash: 50, ebitda: 100, bu: 1, tax: 0.2 }); if (Math.abs(a.beta - 1.2) > 1e-9 || Math.abs(a.wd - 0.2) > 1e-9 || a.exitMult !== 10.2) say('price', `starting guesses are off: ${JSON.stringify(a)}`);
+  if (session(new Date('2026-12-25T18:00:00Z')) !== '2026-12-24') say('calendar', 'Christmas is not a trading day');
+}
 console.log(`Company data: ${bad.length ? 'FAIL' : 'PASS'} (${ix.list.length} companies, collected ${ix.made}, 10-year rate ${(ix.market.rf * 100).toFixed(2)}% on ${ix.market.on}; ${matched} of ${checked} company-years agree with the original set)`);
 if (bad.length) { console.log(bad.slice(0, 40).join('\n')); process.exit(1); }
